@@ -44,10 +44,13 @@ ENV PAPERCLIP_TELEMETRY_DISABLED=1 \
 #   wsm.
 # - enableManagedSandboxOnly: a run that would land on the local environment
 #   goes to that environment, or fails; a board user cannot switch it off.
+# - enableSandboxDuplexBridge: runs talk to the board over the duplex bridge,
+#   one tenant exec stream, instead of the file bridge (plan §13.6, decision
+#   4). A managed feature, so a board user cannot switch it off either.
 # - The hidden setting answers every plugin management route with 403.
 # The catalog version must be the installed Paperclip version; a step below
 # checks it.
-ENV PAPERCLIP_MANAGED_CONFIG="{\"v\":1,\"mode\":\"cloud\",\"catalogVersion\":\"${PAPERCLIP_VERSION}\",\"features\":{\"enableManagedSandboxOnly\":true,\"enableOwnerInstanceAdmin\":true},\"plugins\":{\"autoInstall\":[\"wsm\"]},\"environments\":[{\"name\":\"wsm\",\"provider\":\"wsm\",\"config\":{}}]}" \
+ENV PAPERCLIP_MANAGED_CONFIG="{\"v\":1,\"mode\":\"cloud\",\"catalogVersion\":\"${PAPERCLIP_VERSION}\",\"features\":{\"enableManagedSandboxOnly\":true,\"enableOwnerInstanceAdmin\":true,\"enableSandboxDuplexBridge\":true},\"plugins\":{\"autoInstall\":[\"wsm\"]},\"environments\":[{\"name\":\"wsm\",\"provider\":\"wsm\",\"config\":{}}]}" \
     PAPERCLIP_HIDDEN_SETTINGS=instance.plugins
 # git: Paperclip manages the project workspaces with it. It never holds a
 # credential (invariant 15).
@@ -82,7 +85,8 @@ RUN node /opt/wsm-build/paperclip-patches.mjs /opt/paperclip/lib/node_modules/pa
 RUN node -e ' \
   const c = JSON.parse(process.env.PAPERCLIP_MANAGED_CONFIG); \
   const v = require("/opt/paperclip/lib/node_modules/paperclipai/package.json").version; \
-  if (c.catalogVersion !== v || c.mode !== "cloud" || c.plugins.autoInstall.join() !== "wsm") { \
+  if (c.catalogVersion !== v || c.mode !== "cloud" || c.plugins.autoInstall.join() !== "wsm" || \
+      c.features.enableManagedSandboxOnly !== true || c.features.enableSandboxDuplexBridge !== true) { \
     console.error("managed config does not match Paperclip " + v); process.exit(1); \
   }'
 # A managed instance starts every plugin worker with `--import` of the tsx

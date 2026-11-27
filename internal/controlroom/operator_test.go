@@ -1,7 +1,11 @@
 package controlroom
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,5 +91,45 @@ func TestContainerfilePatchesPaperclip(t *testing.T) {
 	}
 	if want := `const VERSION = "` + PaperclipVersion + `";`; !strings.Contains(string(script), want) {
 		t.Errorf("paperclip-patches.mjs lacks %q", want)
+	}
+}
+
+// TestContainerfileManagedConfig parses the managed config the way the
+// image's environment holds it: valid JSON, the pinned catalog version, the
+// wsm plugin and environment, and the managed features (duplex on).
+func TestContainerfileManagedConfig(t *testing.T) {
+	data, err := os.ReadFile("../../deploy/controlroom/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^ENV PAPERCLIP_MANAGED_CONFIG="((?:[^"\\]|\\.)*)"`).FindSubmatch(data)
+	if m == nil {
+		t.Fatal("no PAPERCLIP_MANAGED_CONFIG in the Containerfile")
+	}
+	raw := strings.ReplaceAll(strings.ReplaceAll(string(m[1]), `\"`, `"`), "${PAPERCLIP_VERSION}", PaperclipVersion)
+	var c struct {
+		V              int             `json:"v"`
+		Mode           string          `json:"mode"`
+		CatalogVersion string          `json:"catalogVersion"`
+		Features       map[string]bool `json:"features"`
+		Plugins        struct {
+			AutoInstall []string `json:"autoInstall"`
+		} `json:"plugins"`
+		Environments []struct {
+			Name     string         `json:"name"`
+			Provider string         `json:"provider"`
+			Config   map[string]any `json:"config"`
+		} `json:"environments"`
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		t.Fatalf("managed config %s: %v", raw, err)
+	}
+	want := map[string]bool{"enableManagedSandboxOnly": true, "enableOwnerInstanceAdmin": true, "enableSandboxDuplexBridge": true}
+	if c.V != 1 || c.Mode != "cloud" || c.CatalogVersion != PaperclipVersion || !maps.Equal(c.Features, want) ||
+		!slices.Equal(c.Plugins.AutoInstall, []string{"wsm"}) || len(c.Environments) != 1 ||
+		c.Environments[0].Name != "wsm" || c.Environments[0].Provider != "wsm" || len(c.Environments[0].Config) != 0 {
+		t.Errorf("managed config %+v", c)
 	}
 }

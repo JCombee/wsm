@@ -70,9 +70,10 @@ PostgreSQL gets `StopSignal=SIGINT`, its fast shutdown, which does not wait for 
   - `plugins.autoInstall: ["wsm"]`;
   - one managed sandbox environment with provider `wsm`;
   - `enableManagedSandboxOnly`;
+  - `enableSandboxDuplexBridge` (P3): runs use the duplex bridge, one tenant exec stream, instead of the file bridge (plan §13.6, decision 4). Paperclip's feature catalog marks it a managed feature, so the board cannot switch it off. A fallback to the file bridge counts as a failure in the end-to-end run;
   - plugin management hidden.
 
-  A build step checks that the config parses and names the installed Paperclip version. Approving the image ID therefore approves the lock as well.
+  A build step checks that the config parses, names the installed Paperclip version and sets both managed features; `TestContainerfileManagedConfig` parses it the same way. Approving the image ID therefore approves the lock as well.
 - **Wiring in the units:** the units carry the rest, all as fixed values: deployment mode and exposure, sign-up off, listening on the pod's address, the public URL (default `http://127.0.0.1:<board port>`), and the object store's endpoint, bucket and region.
 
 ### 4. Images
