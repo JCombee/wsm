@@ -65,3 +65,27 @@ func TestPinsMatchContainerfile(t *testing.T) {
 		t.Error("an image is not pinned by digest")
 	}
 }
+
+// TestContainerfilePatchesPaperclip checks that the image patches
+// Paperclip's server (ADR 0026) right after installing it, and that the
+// patches were checked against the pinned Paperclip version.
+func TestContainerfilePatchesPaperclip(t *testing.T) {
+	data, err := os.ReadFile("../../deploy/controlroom/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := string(data)
+	install := strings.Index(cf, `"paperclipai@${PAPERCLIP_VERSION}"`)
+	patch := strings.Index(cf, "RUN node /opt/wsm-build/paperclip-patches.mjs /opt/paperclip/lib/node_modules/paperclipai/node_modules/@paperclipai/server")
+	lock := strings.Index(cf, "# The lock must parse")
+	if install < 0 || patch < 0 || lock < 0 || !(install < patch && patch < lock) {
+		t.Errorf("Containerfile must patch the server between the install (%d) and the lock check (%d); patch at %d", install, lock, patch)
+	}
+	script, err := os.ReadFile("../../deploy/controlroom/paperclip-patches.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `const VERSION = "` + PaperclipVersion + `";`; !strings.Contains(string(script), want) {
+		t.Errorf("paperclip-patches.mjs lacks %q", want)
+	}
+}

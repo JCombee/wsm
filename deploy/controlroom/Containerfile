@@ -70,6 +70,14 @@ RUN npm install -g --no-audit --no-fund --prefix /opt/paperclip \
       @paperclipai/server/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64 \
       @paperclipai/server/provider-assets/copilot \
  && rm -rf /root/.npm /tmp/*
+# Gap 1 of spike 07 (ADR 0026): Paperclip's workspace commands (runtime
+# services, jobs, provision, teardown, seed and repair) never run in a
+# control room. The script refuses a server whose patched files differ from
+# the pinned Paperclip version, so an upgrade fails here until the patches
+# are checked again.
+COPY deploy/controlroom/paperclip-patches.mjs /opt/wsm-build/paperclip-patches.mjs
+RUN node /opt/wsm-build/paperclip-patches.mjs /opt/paperclip/lib/node_modules/paperclipai/node_modules/@paperclipai/server \
+      >/opt/paperclip/.wsm-patches.txt
 # The lock must parse and name the installed version.
 RUN node -e ' \
   const c = JSON.parse(process.env.PAPERCLIP_MANAGED_CONFIG); \

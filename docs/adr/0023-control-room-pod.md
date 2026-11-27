@@ -74,6 +74,7 @@ PostgreSQL gets `StopSignal=SIGINT`, its fast shutdown, which does not wait for 
   - node:24-trixie-slim pinned by digest;
   - Paperclip 2026.1117.0 from npm, without the native agent CLIs (invariant 12);
   - the tsx layout shim from S2, re-checked at every Paperclip upgrade;
+  - the patch of ADR 0026, which keeps workspace commands out of the control room;
   - the plugin from `integrations/paperclip-provider`, typechecked, tested and built in a build stage. A failing test gives no image;
   - the plugin as a bundle of Paperclip's distribution catalog, with a digest (`deploy/controlroom/catalog.mjs`), read-only;
   - PostgreSQL's start script and the start check in `/opt/wsm-cr`.
@@ -128,5 +129,5 @@ Every podman command for a control room's user runs inside that user's own syste
     - upgrades, which are a new image approval and a restart;
     - the operator's provisioning;
     - the isolation tests.
-  - **P2c:** gap 1, as a small patch in the image (plan E11).
+  - **P2c:** gap 1, as a small patch in the image (plan E11). ADR 0026 decides it; the VM run is still open.
   - **Not checked here:** whether Paperclip, as PID 1, leaves zombie processes behind. `RunInit=` needs catatonit on the host, which P2b checks first.
