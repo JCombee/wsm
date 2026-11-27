@@ -38,6 +38,9 @@ type Config struct {
 	AdminSocket     string         `json:"admin_socket"`
 	PodmanSocketDir string         `json:"podman_socket_dir"`
 	Tenants         []TenantConfig `json:"tenants"`
+	// CodeSocket is the git custody's code socket (spike 09). Empty turns
+	// the code route off.
+	CodeSocket string `json:"code_socket,omitempty"`
 }
 
 const (

@@ -155,6 +155,8 @@ func parseRoute(method, path string) (route, id string, status int) {
 	switch {
 	case len(parts) == 1 && parts[0] == "whoami":
 		return want("whoami", http.MethodGet)
+	case len(parts) == 2 && parts[0] == "code" && parts[1] == "bundle":
+		return want("code-bundle", http.MethodGet)
 	case len(parts) == 1 && parts[0] == "sandboxes":
 		switch method {
 		case http.MethodGet:
@@ -223,6 +225,8 @@ func (h *tenantHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.action(rc, id, route)
 	case "exec":
 		h.exec(rc, id)
+	case "code-bundle":
+		h.codeBundle(rc)
 	}
 }
 

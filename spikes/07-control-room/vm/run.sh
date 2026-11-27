@@ -343,9 +343,11 @@ phase_setup() {
 	install -d -m 0750 -o s07tenant -g "$(id -gn "$CRU")" "$SOCKDIR"
 	install -d -m 0700 -o s07tenant -g s07tenant /var/lib/s07
 	[[ -e $AUDIT ]] || install -m 0600 -o s07tenant -g s07tenant /dev/null "$AUDIT"
-	jq -n --arg p "$PROJECT" --argjson uid "$CRUID" --arg dir "$SOCKDIR" --args '{
+	# S07_CODE_SOCKET (spike 09) turns on the tenant API's code route.
+	jq -n --arg p "$PROJECT" --argjson uid "$CRUID" --arg dir "$SOCKDIR" --arg cs "${S07_CODE_SOCKET:-}" --args '{
 		audit_path: "/var/lib/s07/audit.jsonl", admin_socket: "/run/wsm/api.sock", podman_socket_dir: "/run/wsm-podman",
-		tenants: [{project: $p, control_room_uid: $uid, socket_dir: $dir, max_sandboxes: 3, env_deny: $ARGS.positional}]}' \
+		tenants: [{project: $p, control_room_uid: $uid, socket_dir: $dir, max_sandboxes: 3, env_deny: $ARGS.positional}]}
+		+ (if $cs == "" then {} else {code_socket: $cs} end)' \
 		"${ENV_DENY[@]}" >"$CONF.tmp"
 	if ! cmp -s "$CONF.tmp" "$CONF" || ! systemctl is-active -q "$UNIT"; then
 		mv "$CONF.tmp" "$CONF"
