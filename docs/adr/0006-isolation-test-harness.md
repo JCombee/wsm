@@ -12,7 +12,7 @@ The isolation tests of plan section 6 must run against a real installation: real
 
 - The tests live in `test/isolation/` behind the `isolation` build tag and are compiled into one static binary (`make isolation-build`).
 - They run only as root on a host with `/etc/wsm-spike-disposable`. Both `make isolation-test` and `TestMain` refuse otherwise, with a non-zero exit code and before changing anything.
-- They run on a disposable VM from the `debian-13-public` template, after `deploy/install.sh`. The VM needs no Go toolchain.
+- They run on a disposable VM from the `ubuntu-26.04-public` template, after `deploy/install.sh`. The VM needs no Go toolchain. Runs before 26 November 2026 used `debian-13-public` (ADR 0019).
 - Setup goes through the `wsm` CLI, like an owner would: two projects, each with a running sandbox from a test image built by the project user from `testdata/Containerfile` (`localhost/wsm-test:latest`).
 - To act as another user, the test binary runs a copy of itself under `runuser` with `WSM_ISOLATION_PROBE` set. In that mode it performs one read-only probe and exits.
 - Network checks read the counters of the `inet wsm` rules, so a test passes only when the expected rule dropped the traffic, not when it failed for another reason. The exception is traffic that never leaves a sandbox's network namespace and so meets no wsm rule: its own loopback, and the host's address, which pasta copies into the pod. Those checks only require the connection to fail.

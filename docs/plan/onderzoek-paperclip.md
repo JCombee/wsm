@@ -622,7 +622,7 @@ Paperclip zegt zelf dat het binnen een sandbox niets beschermt, en dat lokale ad
 
 1. **Spike `spikes/05-paperclip/`.**
    - Wegwerpcode, met een `FINDINGS.md`.
-   - Op een wegwerp-VM van `debian-13-public` via test-on-vm.
+   - Op een wegwerp-VM van `ubuntu-26.04-public` via test-on-vm (tot 26 november 2026 was dat `debian-13-public`; ADR 0019).
    - Met het nepmodel en nooit met echte sleutels.
 
    **Klaar als:**

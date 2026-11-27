@@ -35,7 +35,7 @@ changes to the spikes first. The manual steps remain as a fallback.
 
 ## 1. Create the VM
 
-- Debian 13 (trixie), amd64, minimal install with SSH server.
+- Ubuntu 26.04 LTS, amd64, a server or cloud image with an SSH server (ADR 0019). Runs before 26 November 2026 used Debian 13 (trixie); each `FINDINGS.md` names its platform.
 - At least 2 vCPU, 4 GB RAM and 20 GB disk.
 - Outbound internet access (apt, `docker.io`, `proxy.golang.org`).
 - No shared folders or other mounts from your workstation.

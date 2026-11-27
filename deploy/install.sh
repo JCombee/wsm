@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Install wsm on a Debian-like host with systemd, cgroups v2, nftables and
-# Podman 5 (docs/plan/bouwplan-fase-1.md, section 7). Run as root:
+# Install wsm on Ubuntu 26.04 LTS (ADR 0019), a host with systemd, cgroups v2,
+# nftables and Podman 5 (docs/plan/bouwplan-fase-1.md, section 7). Run as
+# root:
 #
 #   deploy/install.sh [--bin DIR] [--admin USER] [--no-packages]
 #
 #   --bin DIR      directory with the wsm, wsm-helper and wsm-fs binaries (default:
 #                  ../bin next to this script)
 #   --admin USER   add USER to group wsm-admin, so it can use the wsm CLI
-#   --no-packages  do not install the required Debian packages
+#   --no-packages  do not install the required packages with apt
 #
 # The script is idempotent: running it again updates binaries and units.
 set -euo pipefail
@@ -55,12 +56,37 @@ if [[ ! -f /sys/fs/cgroup/cgroup.controllers ]]; then
 	exit 1
 fi
 
+# Only Ubuntu 26.04 LTS is supported and tested (ADR 0019). Elsewhere wsm may
+# work, so this only warns.
+os_id= os_version=
+if [[ -r /etc/os-release ]]; then
+	os_id=$(. /etc/os-release && printf '%s' "${ID:-}")
+	os_version=$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")
+fi
+if [[ $os_id != ubuntu || $os_version != 26.04 ]]; then
+	echo "install.sh: warning: this host is ${os_id:-unknown}${os_version:+ $os_version}; wsm supports only Ubuntu 26.04 LTS" >&2
+fi
+
 if ((PACKAGES)); then
 	log "installing packages"
 	export DEBIAN_FRONTEND=noninteractive
-	apt-get update -q
-	apt-get install -y -q podman passt uidmap dbus-user-session catatonit git openssh-client \
-		nftables iproute2 systemd
+	# On a fresh host, cloud-init or unattended-upgrades may hold the apt
+	# lock for a few minutes; wait for it instead of failing.
+	apt-get -o DPkg::Lock::Timeout=600 update -q
+	# podman, passt and catatonit are in Ubuntu's universe component.
+	if ! apt-get -o DPkg::Lock::Timeout=600 install -y -q podman passt uidmap dbus-user-session catatonit git openssh-client \
+		nftables iproute2 systemd; then
+		echo "install.sh: apt-get install failed; podman, passt and catatonit need the universe component" >&2
+		exit 1
+	fi
+fi
+
+# wsm speaks the libpod API v5 and relies on Podman 5 for pasta pods and
+# Quadlet services (ADR 0003, 0019).
+podman_version=$(podman --version 2>/dev/null | awk '{print $NF}') || podman_version=
+if [[ ! ${podman_version%%.*} =~ ^[0-9]+$ ]] || ((${podman_version%%.*} < 5)); then
+	echo "install.sh: Podman 5 or newer is required (found: ${podman_version:-none})" >&2
+	exit 1
 fi
 
 log "creating users and groups"

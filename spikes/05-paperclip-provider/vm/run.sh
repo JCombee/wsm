@@ -36,8 +36,8 @@ phase_setup() {
 
 	log "packages"
 	export DEBIAN_FRONTEND=noninteractive
-	apt-get update -q >"$STATE/apt.log" 2>&1
-	apt-get install -y -q curl jq git xz-utils ca-certificates iproute2 >>"$STATE/apt.log" 2>&1 || {
+	apt-get -o DPkg::Lock::Timeout=600 update -q >"$STATE/apt.log" 2>&1
+	apt-get -o DPkg::Lock::Timeout=600 install -y -q curl jq git xz-utils ca-certificates iproute2 >>"$STATE/apt.log" 2>&1 || {
 		res SETUP-PAPERCLIP FAIL "apt-get install failed"
 		exit 1
 	}
@@ -258,7 +258,7 @@ phase_collect() {
 		echo "os=$PRETTY_NAME"
 		echo "kernel=$(uname -r)"
 		echo "address=$(ip -4 route get 1.1.1.1 | grep -oP 'src \K\S+')"
-		echo "vm=${VM_NAME:-unknown} template=${TEMPLATE:-debian-13-public} fresh_vm=${FRESH_VM:-unknown}"
+		echo "vm=${VM_NAME:-unknown} template=${TEMPLATE:-unknown} fresh_vm=${FRESH_VM:-unknown}"
 		echo "paperclip=$(as_pc paperclipai --version 2>&1)"
 		echo "node=$(node --version)"
 		echo "claude_code=$CLAUDE_VERSION (in the image)"

@@ -292,8 +292,8 @@ phase_setup() {
 	check_vm
 	log "packages"
 	export DEBIAN_FRONTEND=noninteractive
-	apt-get update -q >"$STATE/apt.log" 2>&1
-	apt-get install -y -q curl jq ca-certificates iproute2 nftables e2fsprogs >>"$STATE/apt.log" 2>&1 || {
+	apt-get -o DPkg::Lock::Timeout=600 update -q >"$STATE/apt.log" 2>&1
+	apt-get -o DPkg::Lock::Timeout=600 install -y -q curl jq ca-certificates iproute2 nftables e2fsprogs >>"$STATE/apt.log" 2>&1 || {
 		res SETUP-WSM FAIL "apt-get install failed"
 		exit 1
 	}

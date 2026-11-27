@@ -39,7 +39,7 @@ Phase 1 (`docs/plan/bouwplan-fase-1.md`) is done. Now build what `docs/plan/plan
    - The next Paperclip spikes continue the numbering, in the order S3, S2, S4, S5 (plan §13.6).
    - Spike code is throwaway. A spike with Go code gets its own `go.mod`, so it never becomes part of the main module.
    - Each spike ends with a `FINDINGS.md`.
-   - Run spikes on a disposable Linux VM, never on a machine with real client data.
+   - Run spikes on a disposable Ubuntu 26.04 VM, never on a machine with real client data.
    - `01-network` and `02-podman-api` had to meet their acceptance criteria before M1 started, `03-mcp` before M3 and `04-passkeys` before M4. A Paperclip milestone starts only after the spikes it builds on have passed.
 2. **Then the milestones, in order:** M1 to M5 for phase 1 (done), then P1 to P6 (plan-paperclip §13.3). Follow the repository layout in section 4 of the phase 1 plan.
 3. **Record every lasting decision** from a spike or milestone as an ADR in `docs/adr/` (`NNNN-short-title.md`: context, decision, consequences).
@@ -85,6 +85,7 @@ The Paperclip plan (§5.4) adds five more:
 
 ## Engineering conventions
 - **Dependencies:** standard library first; keep dependencies minimal. Every new direct dependency gets a one-line justification in the commit. Anything large also gets an ADR.
+- **Platform:** the host is Ubuntu 26.04 LTS (ADR 0019). VM runs use the `ubuntu-26.04-public` template.
 - **Builds:** `CGO_ENABLED=0`, so binaries stay static. SQLite uses `modernc.org/sqlite`.
 - **Code structure:**
   - packages live under `internal/`, binaries under `cmd/`;
