@@ -49,6 +49,14 @@ type Ops interface {
 	// SetControlRoomEgress replaces the egress allowlist of control room
 	// crUID and its DNS switch (ADR 0025).
 	SetControlRoomEgress(ctx context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error
+	// BuildControlRoomImages builds the control room image as the build
+	// user and pulls the object store image, and returns their IDs
+	// (ADR 0023).
+	BuildControlRoomImages(ctx context.Context) (image, s3Image string, err error)
+	// TransferControlRoomImages gives control room crUID the two images
+	// from the build user, unless it has them, and checks their IDs. An
+	// image the build user lacks is an ErrNotFound.
+	TransferControlRoomImages(ctx context.Context, crUID int, image, s3Image string) error
 }
 
 // Server answers requests from exactly one peer UID: the manager's.
@@ -61,8 +69,15 @@ type Server struct {
 	// LongOpTimeout bounds pulls and ensures of service instances; zero
 	// means ten minutes.
 	LongOpTimeout time.Duration
+	// ImageOpTimeout bounds a build or a move of control room images;
+	// zero means an hour.
+	ImageOpTimeout time.Duration
 
 	mu sync.Mutex // serializes operations
+	// imageMu serializes builds and moves of control room images. They
+	// take minutes and touch only image stores, so they do not hold mu
+	// and do not hold up the other operations.
+	imageMu sync.Mutex
 }
 
 // readTimeout bounds how long a client may take to send its request.
@@ -152,7 +167,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		writeResponse(conn, Response{Error: "invalid request: " + err.Error()})
 		return
 	}
-	err = s.do(ctx, req)
+	resp, err := s.do(ctx, req)
 	if err != nil {
 		s.logf("%s %s: failed: %v", req.Type, describe(req), err)
 		resp := Response{Error: err.Error()}
@@ -163,7 +178,8 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 	s.logf("%s %s: ok", req.Type, describe(req))
-	writeResponse(conn, Response{OK: true})
+	resp.OK = true
+	writeResponse(conn, resp)
 }
 
 // describe names the fields of a request for the log: never the password.
@@ -205,6 +221,12 @@ func describe(r Request) string {
 
 // timeout returns how long an operation of type typ may take.
 func (s *Server) timeout(typ string) time.Duration {
+	if imageOp(typ) {
+		if s.ImageOpTimeout != 0 {
+			return s.ImageOpTimeout
+		}
+		return time.Hour
+	}
 	if typ == TypePullServiceImage || typ == TypeEnsureServiceInstance ||
 		typ == TypeEnsureControlRoomPod || typ == TypeStopControlRoom {
 		if s.LongOpTimeout != 0 {
@@ -218,15 +240,41 @@ func (s *Server) timeout(typ string) time.Duration {
 	return 2 * time.Minute
 }
 
-func (s *Server) do(ctx context.Context, req Request) error {
+// imageOp reports whether typ builds or moves control room images.
+func imageOp(typ string) bool {
+	return typ == TypeBuildControlRoomImages || typ == TypeTransferControlRoomImages
+}
+
+// do runs a request. Only a build answers with more than OK.
+func (s *Server) do(ctx context.Context, req Request) (Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout(req.Type))
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if imageOp(req.Type) {
+		s.imageMu.Lock()
+		defer s.imageMu.Unlock()
+	} else {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	// Validate again: do must never run an unvalidated request.
 	if err := req.Validate(); err != nil {
-		return err
+		return Response{}, err
 	}
+	switch req.Type {
+	case TypeBuildControlRoomImages:
+		image, s3Image, err := s.Ops.BuildControlRoomImages(ctx)
+		if err != nil {
+			return Response{}, err
+		}
+		return Response{Image: image, S3Image: s3Image}, nil
+	case TypeTransferControlRoomImages:
+		return Response{}, s.Ops.TransferControlRoomImages(ctx, *req.CRUID, req.Image, req.S3Image)
+	}
+	return Response{}, s.dispatch(ctx, req)
+}
+
+// dispatch runs a request that answers with OK alone.
+func (s *Server) dispatch(ctx context.Context, req Request) error {
 	switch req.Type {
 	case TypeCreateProjectUser:
 		return s.Ops.CreateProjectUser(ctx, *req.UID)

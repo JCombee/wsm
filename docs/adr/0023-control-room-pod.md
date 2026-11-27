@@ -83,8 +83,18 @@ PostgreSQL gets `StopSignal=SIGINT`, its fast shutdown, which does not wait for 
 - **The object store image** is Versity S3 Gateway, pinned by digest (v1.11.0 in S2).
 - **The pins** live in `internal/controlroom`: `BaseImage`, `PaperclipVersion` and `S3ImageRef`. A test keeps the Containerfile's defaults equal to them.
 - **References:** the units name both images by full image ID, because an ID survives `podman save` and `podman load`, and a repository digest may not.
-- **Building:** a control room's user has no internet (ADR 0025), so a separate build user builds and pulls the images. wsm moves them to each control room's user with save and load, and checks the ID. That is P2b.
-- **Approval:** the owner approves an image ID. It is part of the ceiling (invariant 16).
+- **Building:** a control room's user has no internet (ADR 0025), so a separate build user, `wsm-build`, builds and pulls the images (`wsm controlroom build`, `POST /v1/controlrooms/build`):
+  - `install.sh` creates the user (with subordinate IDs and linger) and copies the build context to `/usr/local/share/wsm/controlroom`: `deploy/controlroom` and the plugin without `node_modules` and `dist`;
+  - wsm-helper checks before every build that each entry of the context belongs to root, that only root can write it, and that it holds only files and directories;
+  - it pulls the pinned base image and object store image, builds with `--pull=never`, and tags each build with its own ID, so a later build leaves an approved one alone;
+  - it returns both image IDs and approves nothing.
+- **Moving the images:** before a pod starts, wsm-helper gives the control room's user its approved images, unless it has them:
+  - `podman save` as `wsm-build` streams into `podman load` as the control room's user, each in its own user manager, at most 8 GiB;
+  - the image must then exist under exactly the approved ID, and gets a tag that keeps it from a prune;
+  - an image the build user lacks is an error: build it first.
+
+  `podman load` copies its input to a temporary file first, so a move needs room for the image twice more for a moment (about 6.5 GB for the control room image).
+- **Approval:** the owner approves an image ID per project (`wsm controlroom images`). It is part of the ceiling (invariant 16).
 
 ### 5. Podman of a control room's user
 
@@ -104,12 +114,17 @@ Every podman command for a control room's user runs inside that user's own syste
 - **Starting** needs approved images (409 otherwise). It:
   1. makes the secrets if the control room has none yet;
   2. applies the egress;
-  3. writes the Podman secrets and the units;
-  4. starts the pod without waiting.
+  3. moves the approved images to the control room's user, if it lacks them;
+  4. writes the Podman secrets and the units;
+  5. starts the pod without waiting.
 - **The helper requests** each take only typed fields:
   - `ensure_control_room_pod`: the project and control-room UIDs, the two image IDs and the secrets;
   - `start_control_room` and `stop_control_room`: the control-room UID;
-  - `set_control_room_egress` (ADR 0025).
+  - `set_control_room_egress` (ADR 0025);
+  - `build_control_room_images`: nothing; it answers with the two image IDs;
+  - `transfer_control_room_images`: the control-room UID and the two image IDs.
+
+  A build or a move takes minutes. The helper runs them under a lock of their own, so the other requests go on meanwhile. The manager likewise moves the images before it takes its own lock, and checks them again, quickly, under it.
 
   The helper derives the tenant socket's path and the unit text itself. It logs image IDs shortened and the secrets never. `delete_control_room_user` now also stops the pod and removes its units and egress.
 - **After a restart of wsm** (`Manager.RestoreControlRooms`), once the tenant sockets are open, wsm applies every control room's egress again and starts the pods that are enabled. It runs in the background and takes the manager's lock per control room.
@@ -125,7 +140,7 @@ Every podman command for a control room's user runs inside that user's own syste
   - The start check replaces S2's manual bucket probe.
 - **Still open:**
   - **P2b, still open:**
-    - the build user and the image transfer;
+    - running the build and the move on a VM (built and unit-tested locally);
     - upgrades, which are a new image approval and a restart;
     - the operator's provisioning;
     - the isolation tests.

@@ -66,6 +66,13 @@ type ImagesRequest struct {
 	S3Image string `json:"s3_image"`
 }
 
+// BuiltImages answers a build of the control room images: their IDs, for
+// the owner to approve per project (ImagesRequest).
+type BuiltImages struct {
+	Image   string `json:"image"`
+	S3Image string `json:"s3_image"`
+}
+
 // errNoControlRoomUsers means the server cannot name control-room users.
 var errNoControlRoomUsers = fmt.Errorf("%w: control rooms are not available", errUnavailable)
 
@@ -211,6 +218,18 @@ func (s *Server) setControlRoomImages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.getControlRoom(w, r)
+}
+
+// buildControlRoomImages builds the control room image as the build user
+// and pulls the object store image (ADR 0023). It answers when the build
+// is done, which takes minutes, and approves nothing.
+func (s *Server) buildControlRoomImages(w http.ResponseWriter, r *http.Request) {
+	out, err := s.Manager.BuildControlRoomImages(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, BuiltImages{Image: out.Image, S3Image: out.S3Image})
 }
 
 // startControlRoom answers 202: the pod starts in the background, and its

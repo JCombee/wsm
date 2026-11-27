@@ -20,24 +20,36 @@ type Client struct {
 
 // Do sends one request and waits for the answer.
 func (c *Client) Do(ctx context.Context, req Request) error {
+	_, err := c.call(ctx, req)
+	return err
+}
+
+// call sends one request and returns the response.
+func (c *Client) call(ctx context.Context, req Request) (Response, error) {
 	if err := req.Validate(); err != nil {
-		return fmt.Errorf("helper: %w", err)
+		return Response{}, fmt.Errorf("helper: %w", err)
 	}
 	data, err := json.Marshal(req)
 	if err != nil {
-		return fmt.Errorf("helper: %w", err)
+		return Response{}, fmt.Errorf("helper: %w", err)
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.Socket)
 	if err != nil {
-		return fmt.Errorf("helper: %w", err)
+		return Response{}, fmt.Errorf("helper: %w", err)
 	}
 	defer conn.Close()
-	return exchange(ctx, conn.(*net.UnixConn), req, data)
+	return exchangeResponse(ctx, conn.(*net.UnixConn), req, data)
 }
 
 // exchange sends one encoded request on uc and reads the response.
 func exchange(ctx context.Context, uc *net.UnixConn, req Request, data []byte) error {
+	_, err := exchangeResponse(ctx, uc, req, data)
+	return err
+}
+
+// exchangeResponse is exchange that also returns the response.
+func exchangeResponse(ctx context.Context, uc *net.UnixConn, req Request, data []byte) (Response, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		uc.SetDeadline(deadline)
 	} else {
@@ -46,35 +58,35 @@ func exchange(ctx context.Context, uc *net.UnixConn, req Request, data []byte) e
 	stop := context.AfterFunc(ctx, func() { uc.SetDeadline(time.Now()) })
 	defer stop()
 	if _, err := uc.Write(data); err != nil {
-		return fmt.Errorf("helper %s: write: %w", req.Type, err)
+		return Response{}, fmt.Errorf("helper %s: write: %w", req.Type, err)
 	}
 	if err := uc.CloseWrite(); err != nil {
-		return fmt.Errorf("helper %s: %w", req.Type, err)
+		return Response{}, fmt.Errorf("helper %s: %w", req.Type, err)
 	}
 	raw, err := io.ReadAll(io.LimitReader(uc, MaxMessage+1))
 	if err != nil {
-		return fmt.Errorf("helper %s: read: %w", req.Type, err)
+		return Response{}, fmt.Errorf("helper %s: read: %w", req.Type, err)
 	}
 	if len(raw) > MaxMessage {
-		return fmt.Errorf("helper %s: response exceeds %d bytes", req.Type, MaxMessage)
+		return Response{}, fmt.Errorf("helper %s: response exceeds %d bytes", req.Type, MaxMessage)
 	}
 	if len(raw) == 0 {
-		return fmt.Errorf("helper %s: connection closed without a response", req.Type)
+		return Response{}, fmt.Errorf("helper %s: connection closed without a response", req.Type)
 	}
 	var resp Response
 	if err := decodeStrict(raw, &resp); err != nil {
-		return fmt.Errorf("helper %s: decode response: %w", req.Type, err)
+		return Response{}, fmt.Errorf("helper %s: decode response: %w", req.Type, err)
 	}
 	if !resp.OK {
 		if resp.Error == "" {
 			resp.Error = "failed"
 		}
 		if resp.Code == CodeNotFound {
-			return fmt.Errorf("helper %s: %w: %s", req.Type, ErrNotFound, resp.Error)
+			return Response{}, fmt.Errorf("helper %s: %w: %s", req.Type, ErrNotFound, resp.Error)
 		}
-		return fmt.Errorf("helper %s: %w", req.Type, errors.New(resp.Error))
+		return Response{}, fmt.Errorf("helper %s: %w", req.Type, errors.New(resp.Error))
 	}
-	return nil
+	return resp, nil
 }
 
 // CreateProjectUser asks the helper to create the user for uid.
@@ -145,6 +157,34 @@ func (c *Client) DeleteControlRoomUser(ctx context.Context, crUID, projectUID in
 func (c *Client) EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error {
 	return c.Do(ctx, Request{Type: TypeEnsureControlRoomPod, UID: &projectUID, CRUID: &crUID,
 		Image: image, S3Image: s3Image, Secrets: &secrets})
+}
+
+// imageDeadline bounds a build or a move of control room images on the
+// client side, a little longer than the helper's own limit.
+const imageDeadline = 65 * time.Minute
+
+// BuildControlRoomImages asks the helper to build the control room image
+// as the build user and to pull the object store image, and returns their
+// image IDs (ADR 0023).
+func (c *Client) BuildControlRoomImages(ctx context.Context) (image, s3Image string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, imageDeadline)
+	defer cancel()
+	resp, err := c.call(ctx, Request{Type: TypeBuildControlRoomImages})
+	if err != nil {
+		return "", "", err
+	}
+	if !controlroom.ValidImageID(resp.Image) || !controlroom.ValidImageID(resp.S3Image) {
+		return "", "", fmt.Errorf("helper %s: the response holds no image IDs", TypeBuildControlRoomImages)
+	}
+	return resp.Image, resp.S3Image, nil
+}
+
+// TransferControlRoomImages asks the helper to give control room crUID the
+// approved images from the build user, unless it has them.
+func (c *Client) TransferControlRoomImages(ctx context.Context, crUID int, image, s3Image string) error {
+	ctx, cancel := context.WithTimeout(ctx, imageDeadline)
+	defer cancel()
+	return c.Do(ctx, Request{Type: TypeTransferControlRoomImages, CRUID: &crUID, Image: image, S3Image: s3Image})
 }
 
 // StartControlRoom starts a control room's pod.

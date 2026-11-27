@@ -158,6 +158,7 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("PATCH /v1/projects/{project}", s.updateProject)
 	mux.HandleFunc("DELETE /v1/projects/{project}", s.deleteProject)
 	mux.HandleFunc("GET /v1/controlrooms", s.listControlRooms)
+	mux.HandleFunc("POST /v1/controlrooms/build", s.buildControlRoomImages)
 	mux.HandleFunc("POST /v1/projects/{project}/controlroom", s.createControlRoom)
 	mux.HandleFunc("GET /v1/projects/{project}/controlroom", s.getControlRoom)
 	mux.HandleFunc("PUT /v1/projects/{project}/controlroom/env-deny", s.setEnvDeny)
@@ -208,7 +209,7 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, db.ErrNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, db.ErrConflict), errors.Is(err, sandbox.ErrState), errors.Is(err, broker.ErrConflict),
-		errors.Is(err, sandbox.ErrNoImages):
+		errors.Is(err, sandbox.ErrNoImages), errors.Is(err, sandbox.ErrNotBuilt):
 		status = http.StatusConflict
 	case errors.Is(err, sandbox.ErrFS):
 		status = http.StatusUnprocessableEntity

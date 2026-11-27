@@ -104,6 +104,18 @@ func runControlRoom(e env) error {
 		}
 		printControlRoom(e, cr)
 		return nil
+	case "build":
+		if len(args) != 0 {
+			return usageError{"unexpected arguments"}
+		}
+		fmt.Fprintln(e.stderr, "building the control room image; this takes minutes")
+		b, err := c.BuildControlRoomImages(e.ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.stdout, "control room image  %s\nobject store image  %s\n", b.Image, b.S3Image)
+		fmt.Fprintf(e.stdout, "approve them per project: wsm controlroom images PROJECT %s %s\n", b.Image, b.S3Image)
+		return nil
 	case "images":
 		if len(args) != 3 {
 			return usageError{"want a project, the control room image ID and the object store image ID"}

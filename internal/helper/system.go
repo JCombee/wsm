@@ -76,6 +76,13 @@ type SystemOps struct {
 	// runNft and runSystemctl replace nft and systemctl --user in tests.
 	runNft       func(ctx context.Context, script string) error
 	runSystemctl func(ctx context.Context, a account, args ...string) (string, error)
+	// The control room images (images.go) in tests: the accounts, the
+	// build context check, long podman runs and the save-load stream.
+	lookupBuildUser       func(ctx context.Context) (account, error)
+	lookupControlRoomUser func(ctx context.Context, crUID int) (account, error)
+	checkContextFn        func() error
+	runPodmanLong         func(ctx context.Context, a account, args ...string) (string, error)
+	runTransfer           func(ctx context.Context, from, to account, id string) error
 }
 
 func (o *SystemOps) logf(format string, args ...any) {

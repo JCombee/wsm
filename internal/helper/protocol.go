@@ -57,6 +57,11 @@ const (
 	TypeStartControlRoom     = "start_control_room"
 	TypeStopControlRoom      = "stop_control_room"
 	TypeSetControlRoomEgress = "set_control_room_egress"
+
+	// Control-room images (ADR 0023): a build as the build user, and the
+	// move of approved images to a control room's user.
+	TypeBuildControlRoomImages    = "build_control_room_images"
+	TypeTransferControlRoomImages = "transfer_control_room_images"
 )
 
 // The account shared service instances run under (ADR 0013). Its name and
@@ -102,6 +107,10 @@ type Response struct {
 	Error string `json:"error,omitempty"`
 	// Code classifies some errors; see CodeNotFound.
 	Code string `json:"code,omitempty"`
+	// Image and S3Image answer TypeBuildControlRoomImages: the IDs of the
+	// images it built and pulled.
+	Image   string `json:"image,omitempty"`
+	S3Image string `json:"s3_image,omitempty"`
 }
 
 // CodeNotFound is the response code when the thing asked for does not
@@ -157,6 +166,9 @@ var typeFields = map[string][]string{
 	TypeStartControlRoom:      {fieldCRUID},
 	TypeStopControlRoom:       {fieldCRUID},
 	TypeSetControlRoomEgress:  {fieldCRUID, fieldEgress, fieldDNS},
+
+	TypeBuildControlRoomImages:    nil,
+	TypeTransferControlRoomImages: {fieldCRUID, fieldImage, fieldS3Image},
 }
 
 // present returns the fields of r that are set.

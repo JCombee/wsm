@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/JCombee/wsm/internal/blocks"
+	"github.com/JCombee/wsm/internal/cruid"
 	"github.com/JCombee/wsm/internal/netpolicy"
 	"github.com/JCombee/wsm/internal/projectuid"
 )
@@ -93,31 +94,36 @@ func ServiceUnit(wsm0 netip.Addr, service, tag string, port int) (string, error)
 	return w.String(), nil
 }
 
-// lookupServiceUser returns the account of ServiceUser. Its name and home
-// are fixed; the UID comes from passwd and must be neither root nor a
-// project UID.
-func lookupServiceUser() (account, error) {
-	u, err := user.Lookup(ServiceUser)
+// lookupServiceUser returns the account of ServiceUser.
+func lookupServiceUser() (account, error) { return lookupFixedUser(ServiceUser, ServiceHome) }
+
+// lookupFixedUser returns the account of a system user of wsm whose name
+// and home are fixed. Its UID comes from passwd and must be neither root
+// nor in the project or control-room range.
+func lookupFixedUser(name, home string) (account, error) {
+	u, err := user.Lookup(name)
 	if err != nil {
-		return account{}, fmt.Errorf("look up %s: %w", ServiceUser, err)
+		return account{}, fmt.Errorf("look up %s: %w", name, err)
 	}
 	uid, err := strconv.Atoi(u.Uid)
 	if err != nil {
-		return account{}, fmt.Errorf("%s has uid %q: %w", ServiceUser, u.Uid, err)
+		return account{}, fmt.Errorf("%s has uid %q: %w", name, u.Uid, err)
 	}
 	switch {
 	case uid <= 0:
-		return account{}, fmt.Errorf("%s has uid %d", ServiceUser, uid)
+		return account{}, fmt.Errorf("%s has uid %d", name, uid)
 	case projectuid.Valid(uid):
-		return account{}, fmt.Errorf("%s has uid %d, inside the project range", ServiceUser, uid)
-	case u.HomeDir != ServiceHome:
-		return account{}, fmt.Errorf("%s has home %q, want %q", ServiceUser, u.HomeDir, ServiceHome)
+		return account{}, fmt.Errorf("%s has uid %d, inside the project range", name, uid)
+	case cruid.Valid(uid):
+		return account{}, fmt.Errorf("%s has uid %d, inside the control-room range", name, uid)
+	case u.HomeDir != home:
+		return account{}, fmt.Errorf("%s has home %q, want %q", name, u.HomeDir, home)
 	}
 	byID, err := user.LookupId(u.Uid)
-	if err != nil || byID.Username != ServiceUser {
-		return account{}, fmt.Errorf("uid %d does not belong to %s alone", uid, ServiceUser)
+	if err != nil || byID.Username != name {
+		return account{}, fmt.Errorf("uid %d does not belong to %s alone", uid, name)
 	}
-	return account{name: ServiceUser, uid: uid, home: ServiceHome}, nil
+	return account{name: name, uid: uid, home: home}, nil
 }
 
 // serviceAccount returns the service user once its user manager is up.

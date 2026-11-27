@@ -24,6 +24,8 @@ import (
 type fakeOps struct {
 	mu    sync.Mutex
 	calls []string
+	// build, when set, holds a build until it is closed.
+	build chan struct{}
 }
 
 func (f *fakeOps) record(s string) error {
@@ -73,6 +75,15 @@ func (f *fakeOps) SetControlRoomEgress(_ context.Context, crUID int, rules []net
 	return f.record(fmt.Sprintf("egress %s %v dns=%t", ControlRoomUserName(crUID), rules, dns))
 }
 
+func (f *fakeOps) BuildControlRoomImages(context.Context) (string, string, error) {
+	if f.build != nil {
+		<-f.build
+	}
+	return podImage, podS3Image, f.record("build images")
+}
+func (f *fakeOps) TransferControlRoomImages(_ context.Context, crUID int, image, s3Image string) error {
+	return f.record(fmt.Sprintf("transfer %d %.12s %.12s", crUID, image, s3Image))
+}
 func (f *fakeOps) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

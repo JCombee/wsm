@@ -13,14 +13,16 @@ import (
 	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/cruid"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/helper"
 	"github.com/JCombee/wsm/internal/netpolicy"
 )
 
 type fakePods struct {
-	mu         sync.Mutex
-	calls      []string
-	secrets    controlroom.Secrets
-	failEgress bool
+	mu           sync.Mutex
+	calls        []string
+	secrets      controlroom.Secrets
+	failEgress   bool
+	failTransfer error
 }
 
 func (f *fakePods) record(s string) {
@@ -43,6 +45,16 @@ func (f *fakePods) EnsureControlRoomPod(_ context.Context, crUID, projectUID int
 	f.mu.Unlock()
 	f.record(fmt.Sprintf("ensure %d %d %.4s %.4s", crUID, projectUID, image, s3Image))
 	return nil
+}
+
+func (f *fakePods) BuildControlRoomImages(context.Context) (string, string, error) {
+	f.record("build")
+	return strings.Repeat("c", 64), strings.Repeat("d", 64), nil
+}
+
+func (f *fakePods) TransferControlRoomImages(_ context.Context, crUID int, image, s3Image string) error {
+	f.record(fmt.Sprintf("transfer %d %.4s %.4s", crUID, image, s3Image))
+	return f.failTransfer
 }
 
 func (f *fakePods) StartControlRoom(_ context.Context, crUID int) error {
@@ -130,8 +142,14 @@ func TestControlRoomPod(t *testing.T) {
 	if err := m.StartControlRoom(ctx, "app"); err != nil {
 		t.Fatal(err)
 	}
+	// The images move before the lock, and once more (a quick check)
+	// right before the units.
+	transfer := fmt.Sprintf("transfer %d aaaa bbbb", uid)
+	egress := fmt.Sprintf("egress %d [192.0.2.0/24:443 198.51.100.7/32:443] true", uid)
 	want := []string{
-		fmt.Sprintf("egress %d [192.0.2.0/24:443 198.51.100.7/32:443] true", uid),
+		transfer,
+		egress,
+		transfer,
 		fmt.Sprintf("ensure %d %d aaaa bbbb", uid, p.LinuxUID),
 		fmt.Sprintf("start %d", uid),
 	}
@@ -167,8 +185,8 @@ func TestControlRoomPod(t *testing.T) {
 	if n, err := m.RestoreControlRooms(ctx); err != nil || n != 0 {
 		t.Fatalf("restore: %d failed, %v", n, err)
 	}
-	if got := pods.take(); !slices.Equal(got, want[:1]) {
-		t.Errorf("restore of a stopped pod = %q, want only %q", got, want[:1])
+	if got := pods.take(); !slices.Equal(got, []string{egress}) {
+		t.Errorf("restore of a stopped pod = %q, want only %q", got, egress)
 	}
 
 	// No pod starts without its egress.
@@ -176,11 +194,48 @@ func TestControlRoomPod(t *testing.T) {
 	if err := m.StartControlRoom(ctx, "app"); err == nil {
 		t.Fatal("start with failing egress: no error")
 	}
-	if got := pods.take(); len(got) != 1 || !strings.HasPrefix(got[0], "egress") {
-		t.Errorf("calls with failing egress = %q, want only the egress", got)
+	if got := pods.take(); !slices.Equal(got, []string{transfer, egress}) {
+		t.Errorf("calls with failing egress = %q, want only the transfer and the egress", got)
 	}
 	if n, _ := m.RestoreControlRooms(ctx); n != 1 {
 		t.Errorf("restore with failing egress: %d failed, want 1", n)
+	}
+	pods.failEgress = false
+	pods.take()
+
+	// Images the build user lacks: no pod, and a clear error.
+	pods.failTransfer = fmt.Errorf("helper transfer_control_room_images: %w: wsm-build has no image", helper.ErrNotFound)
+	if err := m.StartControlRoom(ctx, "app"); !errors.Is(err, ErrNotBuilt) {
+		t.Errorf("start without built images: err = %v, want ErrNotBuilt", err)
+	}
+	if got := pods.take(); !slices.Equal(got, []string{transfer}) {
+		t.Errorf("calls without built images = %q, want only the transfer", got)
+	}
+	if n, _ := m.RestoreControlRooms(ctx); n != 1 {
+		t.Errorf("restore without built images: %d failed, want 1", n)
+	}
+	if got := pods.take(); !slices.Equal(got, []string{transfer}) {
+		t.Errorf("restore without built images = %q, want only the transfer", got)
+	}
+}
+
+func TestBuildControlRoomImages(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := newManager(t)
+	if _, err := m.BuildControlRoomImages(ctx); !errors.Is(err, ErrNoControlRooms) {
+		t.Errorf("build without the helper: err = %v, want ErrNoControlRooms", err)
+	}
+	pods := &fakePods{}
+	m.ControlRoomPods = pods
+	got, err := m.BuildControlRoomImages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Image != strings.Repeat("c", 64) || got.S3Image != strings.Repeat("d", 64) {
+		t.Errorf("build = %+v", got)
+	}
+	if calls := pods.take(); !slices.Equal(calls, []string{"build"}) {
+		t.Errorf("build calls = %q", calls)
 	}
 }
 

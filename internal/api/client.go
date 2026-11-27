@@ -181,6 +181,14 @@ func (c *Client) SetControlRoomImages(ctx context.Context, project, image, s3Ima
 	return out, err
 }
 
+// BuildControlRoomImages builds the control room image and pulls the
+// object store image, and returns their IDs. It takes minutes.
+func (c *Client) BuildControlRoomImages(ctx context.Context) (BuiltImages, error) {
+	var out BuiltImages
+	err := c.do(ctx, http.MethodPost, "/v1/controlrooms/build", nil, &out)
+	return out, err
+}
+
 // StartControlRoom starts the pod of a project's control room; it returns
 // before the pod is up.
 func (c *Client) StartControlRoom(ctx context.Context, project string) error {

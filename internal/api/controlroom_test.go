@@ -14,6 +14,7 @@ import (
 	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/cruid"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/helper"
 	"github.com/JCombee/wsm/internal/netpolicy"
 	"github.com/JCombee/wsm/internal/sandbox"
 )
@@ -254,6 +255,9 @@ func TestSandboxOriginAndLimits(t *testing.T) {
 type fakePods struct {
 	mu    sync.Mutex
 	calls []string
+	// notBuilt makes the transfer fail as when the build user lacks an
+	// image.
+	notBuilt bool
 }
 
 func (f *fakePods) record(s string) error {
@@ -274,6 +278,16 @@ func (f *fakePods) StopControlRoom(_ context.Context, crUID int) error {
 }
 func (f *fakePods) SetControlRoomEgress(_ context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error {
 	return f.record(fmt.Sprintf("egress %d %d %t", crUID, len(rules), dns))
+}
+func (f *fakePods) BuildControlRoomImages(context.Context) (string, string, error) {
+	return strings.Repeat("e", 64), strings.Repeat("f", 64), f.record("build")
+}
+func (f *fakePods) TransferControlRoomImages(_ context.Context, crUID int, _, _ string) error {
+	f.record(fmt.Sprintf("transfer %d", crUID))
+	if f.notBuilt {
+		return fmt.Errorf("helper: %w: wsm-build has no image", helper.ErrNotFound)
+	}
+	return nil
 }
 
 func TestControlRoomPodRoutes(t *testing.T) {
@@ -351,9 +365,24 @@ func TestControlRoomPodRoutes(t *testing.T) {
 	pods.mu.Lock()
 	calls := slices.Clone(pods.calls)
 	pods.mu.Unlock()
-	want := []string{"egress 60600 0 false", "egress 60600 2 true", "egress 60600 2 true", "ensure 60600", "start 60600", "stop 60600"}
+	want := []string{"egress 60600 0 false", "egress 60600 2 true", "transfer 60600", "egress 60600 2 true", "transfer 60600", "ensure 60600", "start 60600", "stop 60600"}
 	if !slices.Equal(calls, want) {
 		t.Errorf("helper calls = %q, want %q", calls, want)
+	}
+
+	// Images the build user lacks: 409.
+	pods.notBuilt = true
+	if code, body := call(t, http.MethodPost, base+"/start", ""); code != http.StatusConflict || !strings.Contains(body, "build them first") {
+		t.Errorf("start without built images: %d %s, want 409", code, body)
+	}
+
+	// A build answers with both IDs.
+	b, err := c.BuildControlRoomImages(ctx)
+	if err != nil || b.Image != strings.Repeat("e", 64) || b.S3Image != strings.Repeat("f", 64) {
+		t.Errorf("build = %+v, %v", b, err)
+	}
+	if code, _ := call(t, http.MethodGet, url+"/v1/controlrooms/build", ""); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET build: %d, want 405", code)
 	}
 }
 
@@ -368,5 +397,8 @@ func TestControlRoomPodsUnavailable(t *testing.T) {
 	}
 	if code, _ := call(t, http.MethodPost, url+"/v1/projects/app/controlroom/start", ""); code != http.StatusNotImplemented {
 		t.Errorf("start without pods: %d, want 501", code)
+	}
+	if code, _ := call(t, http.MethodPost, url+"/v1/controlrooms/build", ""); code != http.StatusNotImplemented {
+		t.Errorf("build without pods: %d, want 501", code)
 	}
 }

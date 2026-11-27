@@ -9,6 +9,7 @@ import (
 
 	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/helper"
 	"github.com/JCombee/wsm/internal/netpolicy"
 )
 
@@ -36,11 +37,62 @@ type ControlRoomPods interface {
 	StartControlRoom(ctx context.Context, crUID int) error
 	StopControlRoom(ctx context.Context, crUID int) error
 	SetControlRoomEgress(ctx context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error
+	BuildControlRoomImages(ctx context.Context) (image, s3Image string, err error)
+	TransferControlRoomImages(ctx context.Context, crUID int, image, s3Image string) error
 }
 
 // ErrNoImages is returned when a control room's pod should start but the
 // owner has not approved its images yet.
 var ErrNoImages = errors.New("the control room has no approved images; set them first")
+
+// ErrNotBuilt is returned when the build user lacks an approved image, for
+// example after a reinstall.
+var ErrNotBuilt = errors.New("the build user does not have the approved images; build them first")
+
+// ControlRoomImages are the IDs of a build: the control room image and the
+// object store image.
+type ControlRoomImages struct {
+	Image   string
+	S3Image string
+}
+
+// BuildControlRoomImages builds the control room image as the build user
+// and pulls the object store image (ADR 0023). It returns their IDs for
+// the owner to approve; it approves nothing. A build takes minutes, so it
+// does not take the manager's lock.
+func (m *Manager) BuildControlRoomImages(ctx context.Context) (ControlRoomImages, error) {
+	if m.ControlRoomPods == nil {
+		return ControlRoomImages{}, ErrNoControlRooms
+	}
+	var out ControlRoomImages
+	err := m.job(ctx, "controlroom.build", "images", func() error {
+		var err error
+		out.Image, out.S3Image, err = m.ControlRoomPods.BuildControlRoomImages(ctx)
+		return err
+	})
+	return out, err
+}
+
+// transferImages gives a control room's user its approved images, unless
+// it has them (a quick check then).
+func (m *Manager) transferImages(ctx context.Context, cr db.ControlRoom) error {
+	err := m.ControlRoomPods.TransferControlRoomImages(ctx, cr.LinuxUID, cr.ImageID, cr.S3ImageID)
+	if errors.Is(err, helper.ErrNotFound) {
+		return fmt.Errorf("%w: %v", ErrNotBuilt, err)
+	}
+	return err
+}
+
+// preTransfer moves a control room's approved images before the caller
+// takes the manager's lock: a move takes minutes, and the API should not
+// wait for it. Under the lock, startPod checks them again, quickly.
+func (m *Manager) preTransfer(ctx context.Context, projectID string) error {
+	cr, err := m.Store.ControlRoomByProject(ctx, projectID)
+	if err != nil || cr.ImageID == "" || cr.S3ImageID == "" {
+		return err
+	}
+	return m.job(ctx, "controlroom.images", projectID, func() error { return m.transferImages(ctx, cr) })
+}
 
 // DefaultEnvDeny is the env_deny list of a new control room: environment
 // names the tenant API strips from every exec. The GitHub tokens never
@@ -277,10 +329,16 @@ func (m *Manager) StartControlRoom(ctx context.Context, projectSlug string) erro
 	if m.ControlRoomPods == nil {
 		return ErrNoControlRooms
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	p, err := m.Store.ProjectBySlug(ctx, projectSlug)
 	if err != nil {
+		return err
+	}
+	if err := m.preTransfer(ctx, p.ID); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, err = m.Store.ProjectBySlug(ctx, projectSlug); err != nil {
 		return err
 	}
 	cr, err := m.Store.ControlRoomByProject(ctx, p.ID)
@@ -316,6 +374,9 @@ func (m *Manager) startPod(ctx context.Context, p db.Project, cr db.ControlRoom)
 		}
 	}
 	if err := m.ControlRoomPods.SetControlRoomEgress(ctx, cr.LinuxUID, cr.Egress, cr.EgressDNS); err != nil {
+		return err
+	}
+	if err := m.transferImages(ctx, cr); err != nil {
 		return err
 	}
 	if err := m.ControlRoomPods.EnsureControlRoomPod(ctx, cr.LinuxUID, p.LinuxUID, cr.ImageID, cr.S3ImageID, s); err != nil {
@@ -378,6 +439,11 @@ func (m *Manager) RestoreControlRooms(ctx context.Context) (int, error) {
 // restoreControlRoom restores one control room under the lock, so the API
 // can work in between. A control room deleted meanwhile is skipped.
 func (m *Manager) restoreControlRoom(ctx context.Context, projectID string) error {
+	if cr, err := m.Store.ControlRoomByProject(ctx, projectID); err == nil && cr.PodEnabled {
+		if err := m.preTransfer(ctx, projectID); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cr, err := m.Store.ControlRoomByProject(ctx, projectID)

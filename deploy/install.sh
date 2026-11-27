@@ -117,6 +117,21 @@ loginctl enable-linger wsm-svc
 SVC_UID=$(id -u wsm-svc)
 install -d -m 0755 -o root -g root /etc/containers/systemd/users/"$SVC_UID"
 
+# wsm-build builds the control room image and pulls the object store image
+# (ADR 0023), because a control room's user has no internet (ADR 0025).
+# wsm-helper runs its podman; the images then move to each control room's
+# user. Its subordinate IDs are the range after wsm-svc's.
+log "preparing build user wsm-build"
+BUILD_SUBIDS=1879113728-1879179263
+if ! id -u wsm-build >/dev/null 2>&1; then
+	useradd --system --user-group --home-dir /var/lib/wsm-build --create-home \
+		--shell /usr/sbin/nologin --comment "wsm image builds" wsm-build
+fi
+install -d -m 0700 -o wsm-build -g wsm-build /var/lib/wsm-build
+grep -q '^wsm-build:' /etc/subuid 2>/dev/null || usermod --add-subuids "$BUILD_SUBIDS" wsm-build
+grep -q '^wsm-build:' /etc/subgid 2>/dev/null || usermod --add-subgids "$BUILD_SUBIDS" wsm-build
+loginctl enable-linger wsm-build
+
 # Host processes are visible only to their own user (ADR 0022): /proc gets
 # hidepid=invisible, so no project or control-room user can read another
 # user's processes or their argv. Members of group wsm-proc still see every
@@ -164,6 +179,31 @@ install -m 0755 -o root -g root "$BIN_SRC/wsm-helper" /usr/local/bin/wsm-helper
 # directory holds nothing else (CLAUDE.md invariant 1).
 install -d -m 0755 -o root -g root /usr/local/lib/wsm/bin
 install -m 0755 -o root -g root "$BIN_SRC/wsm-fs" /usr/local/lib/wsm/bin/wsm-fs
+
+# The build context of the control room image: the Containerfile with its
+# scripts, and the provider plugin without its node_modules and dist. Only
+# root may write it; wsm-helper checks that before every build. Without
+# the plugin next to this script there is nothing to build from.
+CR_SRC=/usr/local/share/wsm/controlroom
+if [[ -f $HERE/controlroom/Containerfile && -f $HERE/../integrations/paperclip-provider/package.json ]]; then
+	log "installing the control room build context"
+	rm -rf "$CR_SRC.new"
+	install -d -m 0755 -o root -g root "$CR_SRC.new/deploy" "$CR_SRC.new/integrations/paperclip-provider"
+	cp -R "$HERE/controlroom" "$CR_SRC.new/deploy/controlroom"
+	for f in package.json package-lock.json tsconfig.json src test; do
+		cp -R "$HERE/../integrations/paperclip-provider/$f" "$CR_SRC.new/integrations/paperclip-provider/"
+	done
+	chown -R root:root "$CR_SRC.new"
+	chmod -R u=rwX,go=rX "$CR_SRC.new"
+	rm -rf "$CR_SRC.old"
+	if [[ -e $CR_SRC ]]; then
+		mv "$CR_SRC" "$CR_SRC.old"
+	fi
+	mv "$CR_SRC.new" "$CR_SRC"
+	rm -rf "$CR_SRC.old"
+else
+	log "no control room build context next to this script; skipping it"
+fi
 
 # Dashboard and preview settings. The file is created once and then left
 # to the administrator.
