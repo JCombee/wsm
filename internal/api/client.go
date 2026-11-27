@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -186,6 +187,24 @@ func (c *Client) SetControlRoomImages(ctx context.Context, project, image, s3Ima
 func (c *Client) BuildControlRoomImages(ctx context.Context) (BuiltImages, error) {
 	var out BuiltImages
 	err := c.do(ctx, http.MethodPost, "/v1/controlrooms/build", nil, &out)
+	return out, err
+}
+
+// ControlRoomBoard checks whether a project's control room's Paperclip is
+// ready.
+func (c *Client) ControlRoomBoard(ctx context.Context, project string) (BoardStatus, error) {
+	var out BoardStatus
+	err := c.do(ctx, http.MethodGet, controlRoomPath(project)+"/board", nil, &out)
+	return out, err
+}
+
+// ProvisionControlRoom has a project's control room's Paperclip seed the
+// stack's company and the owner, waiting up to wait for the board, and
+// returns the company's ID.
+func (c *Client) ProvisionControlRoom(ctx context.Context, project string, wait time.Duration) (Provisioned, error) {
+	var out Provisioned
+	path := fmt.Sprintf("%s/provision?wait=%d", controlRoomPath(project), int(wait.Seconds()))
+	err := c.do(ctx, http.MethodPost, path, nil, &out)
 	return out, err
 }
 

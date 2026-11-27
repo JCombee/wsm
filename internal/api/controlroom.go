@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/JCombee/wsm/internal/controlroom"
@@ -72,6 +73,24 @@ type BuiltImages struct {
 	Image   string `json:"image"`
 	S3Image string `json:"s3_image"`
 }
+
+// BoardStatus is what wsm sees of a control room's board: "ok" when
+// Paperclip is ready, "starting" while it starts, "down" when it does not
+// answer, with the reason in Detail.
+type BoardStatus struct {
+	Port   int    `json:"port"`
+	Status string `json:"status"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// Provisioned answers a provisioning: the ID of the stack's company in
+// the control room's Paperclip.
+type Provisioned struct {
+	CompanyID string `json:"company_id"`
+}
+
+// maxProvisionWait caps how long a provisioning waits for the board.
+const maxProvisionWait = 30 * time.Minute
 
 // errNoControlRoomUsers means the server cannot name control-room users.
 var errNoControlRoomUsers = fmt.Errorf("%w: control rooms are not available", errUnavailable)
@@ -230,6 +249,36 @@ func (s *Server) buildControlRoomImages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, BuiltImages{Image: out.Image, S3Image: out.S3Image})
+}
+
+func (s *Server) controlRoomBoard(w http.ResponseWriter, r *http.Request) {
+	st, err := s.Manager.ControlRoomBoard(r.Context(), r.PathValue("project"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, BoardStatus{Port: st.Port, Status: st.Status, Detail: st.Detail})
+}
+
+// provisionControlRoom has the control room's Paperclip seed the stack's
+// company and the owner (ADR 0023). With ?wait=SECONDS it waits that long
+// for the board to become ready; a board that is not ready answers 409.
+func (s *Server) provisionControlRoom(w http.ResponseWriter, r *http.Request) {
+	var wait time.Duration
+	if v := r.URL.Query().Get("wait"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || time.Duration(n)*time.Second > maxProvisionWait {
+			s.writeError(w, r, fmt.Errorf("%w: wait must be 0 to %d seconds", sandbox.ErrInvalid, int(maxProvisionWait.Seconds())))
+			return
+		}
+		wait = time.Duration(n) * time.Second
+	}
+	id, err := s.Manager.ProvisionControlRoom(r.Context(), r.PathValue("project"), wait)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, Provisioned{CompanyID: id})
 }
 
 // startControlRoom answers 202: the pod starts in the background, and its

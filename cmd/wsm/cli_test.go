@@ -116,6 +116,14 @@ func TestCLIUsageErrors(t *testing.T) {
 		{"controlroom", "egress", "app", "--allow", "192.0.2.1:443"},
 		{"controlroom", "images", "app"},
 		{"controlroom", "images", "app", "a", "b", "c"},
+		{"controlroom", "build", "app"},
+		{"controlroom", "board"},
+		{"controlroom", "board", "a", "b"},
+		{"controlroom", "provision"},
+		{"controlroom", "provision", "--wait", "1m"},
+		{"controlroom", "provision", "app", "--wait", "-1s"},
+		{"controlroom", "provision", "app", "--wait", "31m"},
+		{"controlroom", "provision", "app", "extra"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := run(context.Background(), args, nil, &out, &errOut); code != 2 {

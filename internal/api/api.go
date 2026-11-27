@@ -166,6 +166,8 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("PUT /v1/projects/{project}/controlroom/images", s.setControlRoomImages)
 	mux.HandleFunc("POST /v1/projects/{project}/controlroom/start", s.startControlRoom)
 	mux.HandleFunc("POST /v1/projects/{project}/controlroom/stop", s.stopControlRoom)
+	mux.HandleFunc("GET /v1/projects/{project}/controlroom/board", s.controlRoomBoard)
+	mux.HandleFunc("POST /v1/projects/{project}/controlroom/provision", s.provisionControlRoom)
 	mux.HandleFunc("DELETE /v1/projects/{project}/controlroom", s.deleteControlRoom)
 	mux.HandleFunc("POST /v1/projects/{project}/image", s.projectImage)
 	mux.HandleFunc("GET /v1/projects/{project}/key", s.deployKey)

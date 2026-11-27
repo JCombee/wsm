@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/cruid"
@@ -287,5 +288,104 @@ func TestControlRoomPodsNeedTheHelper(t *testing.T) {
 	}
 	if n, err := m.RestoreControlRooms(ctx); n != 0 || err != nil {
 		t.Errorf("restore without the helper: %d, %v", n, err)
+	}
+}
+
+// fakeBoard is a control room's Paperclip: health answers in order (the
+// last one repeats), and provisioning is not ready notReady times.
+type fakeBoard struct {
+	mu        sync.Mutex
+	health    []string
+	notReady  int
+	operators []controlroom.Operator
+	tokens    []string
+}
+
+func (f *fakeBoard) Health(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := f.health[0]
+	if len(f.health) > 1 {
+		f.health = f.health[1:]
+	}
+	if h == "down" {
+		return "", errors.New("connection refused")
+	}
+	return h, nil
+}
+
+func (f *fakeBoard) Provision(_ context.Context, op controlroom.Operator, s controlroom.Secrets) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.operators = append(f.operators, op)
+	f.tokens = append(f.tokens, s.TenantToken)
+	if f.notReady > 0 {
+		f.notReady--
+		return "", fmt.Errorf("%w: starting", controlroom.ErrBoardNotReady)
+	}
+	return "company-1", nil
+}
+
+func TestControlRoomBoard(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := newManager(t)
+	board := &fakeBoard{health: []string{"starting", "down", "ok"}, notReady: 2}
+	var boardUID int
+	m.ControlRoomUsers, m.Tenants, m.ControlRoomPods = &fakeCRUsers{}, &fakeTenants{}, &fakePods{}
+	m.Boards = func(uid int) ControlRoomBoard { boardUID = uid; return board }
+	m.BoardPoll = time.Millisecond
+	p := newProjectFor(t, m)
+	// A control room without secrets yet cannot be provisioned.
+	box := m.Secrets
+	m.Secrets = nil
+	cr, err := m.CreateControlRoom(ctx, "app", crName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Secrets = box
+	if _, err := m.ProvisionControlRoom(ctx, "app", time.Second); !errors.Is(err, ErrState) {
+		t.Errorf("provision without secrets: err = %v, want ErrState", err)
+	}
+
+	for _, want := range []BoardState{
+		{Port: 21000, Status: "starting"},
+		{Port: 21000, Status: "down", Detail: "connection refused"},
+		{Port: 21000, Status: "ok"},
+	} {
+		got, err := m.ControlRoomBoard(ctx, "app")
+		if err != nil || got != want {
+			t.Errorf("board = %+v, %v; want %+v", got, err, want)
+		}
+	}
+	if boardUID != cr.LinuxUID {
+		t.Errorf("board of uid %d, want %d", boardUID, cr.LinuxUID)
+	}
+	if _, err := m.ControlRoomBoard(ctx, "nope"); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("board of a missing project: err = %v", err)
+	}
+
+	// With secrets: it waits for the board, then provisions as the owner.
+	if err := m.SetControlRoomImages(ctx, "app", strings.Repeat("a", 64), strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := m.ProvisionControlRoom(ctx, "app", time.Second)
+	if err != nil || id != "company-1" {
+		t.Fatalf("provision = %q, %v", id, err)
+	}
+	s, _, _ := m.ControlRoomSecrets(ctx, p.ID)
+	if len(board.operators) != 3 || board.tokens[2] != s.TenantToken {
+		t.Errorf("%d provisioning attempts, token from the control room: %v", len(board.operators), board.tokens[len(board.tokens)-1] == s.TenantToken)
+	}
+	if op := board.operators[2]; op.StackID != p.ID || op.UserID != controlroom.OwnerUserID || op.CompanyName == "" {
+		t.Errorf("operator %+v", op)
+	}
+
+	// A board that stays down: ErrState once the wait is over.
+	board.notReady = 1 << 30
+	if _, err := m.ProvisionControlRoom(ctx, "app", 0); !errors.Is(err, ErrState) {
+		t.Errorf("provision of a board that is not ready: err = %v, want ErrState", err)
 	}
 }

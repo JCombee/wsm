@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/cruid"
@@ -400,5 +402,64 @@ func TestControlRoomPodsUnavailable(t *testing.T) {
 	}
 	if code, _ := call(t, http.MethodPost, url+"/v1/controlrooms/build", ""); code != http.StatusNotImplemented {
 		t.Errorf("build without pods: %d, want 501", code)
+	}
+}
+
+// fakeBoard is a control room's Paperclip that is ready at once.
+type fakeBoard struct{ status string }
+
+func (f fakeBoard) Health(context.Context) (string, error) { return f.status, nil }
+func (f fakeBoard) Provision(_ context.Context, op controlroom.Operator, _ controlroom.Secrets) (string, error) {
+	if f.status != "ok" {
+		return "", fmt.Errorf("%w: %s", controlroom.ErrBoardNotReady, f.status)
+	}
+	return "company-" + op.StackID[:4], nil
+}
+
+func TestControlRoomBoardRoutes(t *testing.T) {
+	ctx := context.Background()
+	var status atomic.Value
+	status.Store("starting")
+	c, url, _ := newTestAPIWith(t, func(s *Server) {
+		tenants := &fakeTenants{open: map[string]string{}}
+		s.Manager.ControlRoomUsers = &fakeCRUsers{}
+		s.Manager.Tenants, s.Tenants = tenants, tenants
+		s.Manager.ControlRoomPods = &fakePods{}
+		s.Manager.Boards = func(int) sandbox.ControlRoomBoard { return fakeBoard{status: status.Load().(string)} }
+		s.Manager.BoardPoll = time.Millisecond
+		s.ControlRoomUserName = func(uid int) string { return fmt.Sprintf("wsm-cr-%d", uid) }
+	})
+	if _, err := c.CreateProject(ctx, CreateProjectRequest{Slug: "app", Image: "img"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := c.ControlRoomBoard(ctx, "app"); err != nil || st != (BoardStatus{Port: 21000, Status: "starting"}) {
+		t.Errorf("board = %+v, %v", st, err)
+	}
+	base := url + "/v1/projects/app/controlroom"
+	for _, q := range []string{"?wait=-1", "?wait=x", "?wait=1801", "?wait=1.5"} {
+		if code, body := call(t, http.MethodPost, base+"/provision"+q, ""); code != http.StatusBadRequest {
+			t.Errorf("provision%s: %d %s, want 400", q, code, body)
+		}
+	}
+	// Not ready: 409 once the wait is over.
+	if code, body := call(t, http.MethodPost, base+"/provision?wait=0", ""); code != http.StatusConflict {
+		t.Errorf("provision of a starting board: %d %s, want 409", code, body)
+	}
+	status.Store("ok")
+	out, err := c.ProvisionControlRoom(ctx, "app", time.Second)
+	if err != nil || !strings.HasPrefix(out.CompanyID, "company-") {
+		t.Errorf("provision = %+v, %v", out, err)
+	}
+	for _, path := range []string{"/board", "/provision"} {
+		method := http.MethodGet
+		if path == "/provision" {
+			method = http.MethodPost
+		}
+		if code, _ := call(t, method, url+"/v1/projects/nope/controlroom"+path, ""); code != http.StatusNotFound {
+			t.Errorf("%s of a missing project: %d, want 404", path, code)
+		}
 	}
 }

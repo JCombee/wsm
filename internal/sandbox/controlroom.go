@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/db"
@@ -48,6 +49,90 @@ var ErrNoImages = errors.New("the control room has no approved images; set them 
 // ErrNotBuilt is returned when the build user lacks an approved image, for
 // example after a reinstall.
 var ErrNotBuilt = errors.New("the build user does not have the approved images; build them first")
+
+// ControlRoomBoard is a control room's Paperclip as wsm reaches it on the
+// board port (controlroom.Board).
+type ControlRoomBoard interface {
+	Health(ctx context.Context) (string, error)
+	Provision(ctx context.Context, op controlroom.Operator, s controlroom.Secrets) (string, error)
+}
+
+// board returns the board of the control room with uid.
+func (m *Manager) board(uid int) ControlRoomBoard {
+	if m.Boards != nil {
+		return m.Boards(uid)
+	}
+	return controlroom.Board{UID: uid}
+}
+
+// BoardState is what wsm sees of a control room's board.
+type BoardState struct {
+	Port int
+	// Status is "ok" when Paperclip is ready, "starting" while it starts,
+	// and "down" when it does not answer; Detail then says why.
+	Status string
+	Detail string
+}
+
+// ControlRoomBoard checks whether a project's control room's Paperclip
+// answers as ready. It sends no credentials.
+func (m *Manager) ControlRoomBoard(ctx context.Context, projectSlug string) (BoardState, error) {
+	_, cr, err := m.ControlRoom(ctx, projectSlug)
+	if err != nil {
+		return BoardState{}, err
+	}
+	port, err := controlroom.BoardPort(cr.LinuxUID)
+	if err != nil {
+		return BoardState{}, err
+	}
+	st := BoardState{Port: port}
+	if st.Status, err = m.board(cr.LinuxUID).Health(ctx); err != nil {
+		st.Status, st.Detail = "down", err.Error()
+	}
+	return st, nil
+}
+
+// ProvisionControlRoom has a project's control room's Paperclip seed the
+// stack's company and the owner, through the operator's trusted headers,
+// and returns the company's ID (ADR 0023). It waits up to wait for the
+// board to become ready; a board still not ready is ErrState.
+func (m *Manager) ProvisionControlRoom(ctx context.Context, projectSlug string, wait time.Duration) (string, error) {
+	p, cr, err := m.ControlRoom(ctx, projectSlug)
+	if err != nil {
+		return "", err
+	}
+	s, ok, err := m.ControlRoomSecrets(ctx, p.ID)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("%w: the control room has no secrets yet; start it first", ErrState)
+	}
+	op := controlroom.OwnerOperator(p.ID, p.Name, p.Slug)
+	poll := m.BoardPoll
+	if poll <= 0 {
+		poll = 5 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		id, err := m.board(cr.LinuxUID).Provision(ctx, op, s)
+		if !errors.Is(err, controlroom.ErrBoardNotReady) {
+			if err != nil {
+				return "", err
+			}
+			m.logf("project %s: control room company %s provisioned", p.Slug, id)
+			return id, nil
+		}
+		if time.Now().Add(poll).After(deadline) {
+			return "", fmt.Errorf("%w: %v", ErrState, err)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
 
 // ControlRoomImages are the IDs of a build: the control room image and the
 // object store image.

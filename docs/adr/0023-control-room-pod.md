@@ -57,8 +57,15 @@ PostgreSQL gets `StopSignal=SIGINT`, its fast shutdown, which does not wait for 
 
 ### 3. Paperclip as a Cloud stack, with wsm as its operator
 
-- **Mode:** Paperclip runs `authenticated` with `public` exposure and sign-up off. Only requests with wsm's trusted headers and the tenant token get in (ADR 0024 makes the token). P2b provisions the company and the owner that way.
+- **Mode:** Paperclip runs `authenticated` with `public` exposure and sign-up off. Only requests with wsm's trusted headers and the tenant token get in (ADR 0024 makes the token).
 - **The headers:** `controlroom.Operator.Headers` builds them: the tenant token, the owner's user ID, email and name, the stack ID, the role `owner` and the company name. The front door (P4) passes the same identity (spike 08).
+- **The owner's identity** (`controlroom.OwnerOperator`): user ID `wsm-owner`, email `owner@wsm.invalid`, name `wsm owner`, the project's ID as the stack ID, and the project's name as the company name, or its slug when the name is not plain ASCII. Paperclip derives the company's ID from the stack ID, so it never changes.
+- **Provisioning** (`wsm controlroom provision PROJECT [--wait DURATION]`, `POST /v1/projects/{project}/controlroom/provision?wait=SECONDS`): wsm asks `GET /api/companies` with the headers. The first such request makes Paperclip create the owner, the stack's company and the membership (`resolveCloudTenantActor` in 2026.1117.0); later ones change nothing. wsm returns the company's ID and requires exactly one. A board that is not ready yet is retried every 5 seconds until the wait is over, then answers 409.
+- **Before the token leaves wsm:**
+  - Paperclip must answer its health check as ready (`GET /api/health`, status `ok`), without credentials;
+  - the socket that listens on `127.0.0.1` at the board port must belong to the control room's UID, per `/proc/net/tcp`. pasta, run by that user, binds it. Another local user who took the port while the pod was down would otherwise get the token;
+  - the client follows no redirects, and Paperclip's answers are capped at 1 MiB and parsed strictly.
+- **The board's state** (`wsm controlroom board PROJECT`, `GET /v1/projects/{project}/controlroom/board`): `ok`, `starting` or `down`, from the health check alone.
 - **The lock is part of the image:** `PAPERCLIP_MANAGED_CONFIG` and `PAPERCLIP_HIDDEN_SETTINGS` are set in the Containerfile:
   - `plugins.autoInstall: ["wsm"]`;
   - one managed sandbox environment with provider `wsm`;
@@ -142,7 +149,7 @@ Every podman command for a control room's user runs inside that user's own syste
   - **P2b, still open:**
     - running the build and the move on a VM (built and unit-tested locally);
     - upgrades, which are a new image approval and a restart;
-    - the operator's provisioning;
+    - the operator's provisioning on a real Paperclip (built and unit-tested locally);
     - the isolation tests.
   - **P2c:** gap 1, as a small patch in the image (plan E11). ADR 0026 decides it; the VM run is still open.
   - **Not checked here:** whether Paperclip, as PID 1, leaves zombie processes behind. `RunInit=` needs catatonit on the host, which P2b checks first.

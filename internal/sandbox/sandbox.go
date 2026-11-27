@@ -138,6 +138,12 @@ type Manager struct {
 	// ControlRoomPods runs the pods of control rooms and applies their
 	// egress; nil means control rooms get no pod (ADR 0023).
 	ControlRoomPods ControlRoomPods
+	// Boards reaches the board of the control room with a UID; nil means
+	// the real one on 127.0.0.1 (controlroom.Board).
+	Boards func(uid int) ControlRoomBoard
+	// BoardPoll is how often ProvisionControlRoom asks a board that is not
+	// ready yet; zero means every 5 seconds.
+	BoardPoll time.Duration
 	// Tenants opens and closes the tenant sockets of control rooms; nil
 	// means no tenant API.
 	Tenants TenantSockets

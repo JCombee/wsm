@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/JCombee/wsm/internal/api"
 )
@@ -103,6 +104,37 @@ func runControlRoom(e env) error {
 			return err
 		}
 		printControlRoom(e, cr)
+		return nil
+	case "board":
+		if len(args) != 1 {
+			return usageError{"want exactly one project"}
+		}
+		st, err := c.ControlRoomBoard(e.ctx, args[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.stdout, "board of %s on 127.0.0.1:%d: %s\n", args[0], st.Port, st.Status)
+		if st.Detail != "" {
+			fmt.Fprintf(e.stdout, "  %s\n", st.Detail)
+		}
+		return nil
+	case "provision":
+		if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+			return usageError{"want a project, then optionally --wait DURATION"}
+		}
+		fs := newFlags("controlroom provision")
+		wait := fs.Duration("wait", 10*time.Minute, "how long to wait for the board to become ready")
+		if err := fs.Parse(args[1:]); err != nil {
+			return usageError{err.Error()}
+		}
+		if fs.NArg() != 0 || *wait < 0 || *wait > 30*time.Minute {
+			return usageError{"--wait must be between 0 and 30m"}
+		}
+		out, err := c.ProvisionControlRoom(e.ctx, args[0], *wait)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.stdout, "control room of %s: company %s, owner provisioned\n", args[0], out.CompanyID)
 		return nil
 	case "build":
 		if len(args) != 0 {
