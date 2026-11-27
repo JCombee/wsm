@@ -13,9 +13,53 @@ import (
 // comes from the sandbox and is untrusted.
 const MaxExecOutput = 1 << 20
 
-// demux splits Podman's multiplexed exec stream. Each frame has an 8-byte
-// header: the stream (1 stdout, 2 stderr), three zero bytes and a big-endian
-// uint32 payload size. It fails once more than limit payload bytes arrive.
+// Streams of Podman's multiplexed exec output.
+const (
+	StreamStdout = 1
+	StreamStderr = 2
+)
+
+// demuxChunk is the most payload DemuxFunc hands to its callback at once.
+const demuxChunk = 32 << 10
+
+// DemuxFunc splits Podman's multiplexed exec stream and calls fn for each
+// piece of payload, with StreamStdout or StreamStderr. Each frame has an
+// 8-byte header: the stream, three zero bytes and a big-endian uint32
+// payload size; a frame's payload reaches fn in pieces of at most 32 KiB.
+// It returns nil at the end of the stream, and the first error of fn.
+func DemuxFunc(r io.Reader, fn func(stream int, p []byte) error) error {
+	var hdr [8]byte
+	buf := make([]byte, demuxChunk)
+	for {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("read frame header: %w", err)
+		}
+		if hdr[1] != 0 || hdr[2] != 0 || hdr[3] != 0 {
+			return fmt.Errorf("malformed frame header %x", hdr)
+		}
+		stream := int(hdr[0])
+		if stream != StreamStdout && stream != StreamStderr {
+			return fmt.Errorf("unexpected stream %d", hdr[0])
+		}
+		for size := int64(binary.BigEndian.Uint32(hdr[4:])); size > 0; {
+			n := min(size, int64(len(buf)))
+			if _, err := io.ReadFull(r, buf[:n]); err != nil {
+				return fmt.Errorf("read frame payload: %w", err)
+			}
+			if err := fn(stream, buf[:n]); err != nil {
+				return err
+			}
+			size -= n
+		}
+	}
+}
+
+// demux splits Podman's multiplexed exec stream into stdout and stderr. It
+// fails once the declared payload sizes add up to more than limit bytes,
+// before reading that payload.
 func demux(r io.Reader, stdout, stderr io.Writer, limit int64) error {
 	var hdr [8]byte
 	var total int64
@@ -31,9 +75,9 @@ func demux(r io.Reader, stdout, stderr io.Writer, limit int64) error {
 		}
 		var w io.Writer
 		switch hdr[0] {
-		case 1:
+		case StreamStdout:
 			w = stdout
-		case 2:
+		case StreamStderr:
 			w = stderr
 		default:
 			return fmt.Errorf("unexpected stream %d", hdr[0])
@@ -45,6 +89,68 @@ func demux(r io.Reader, stdout, stderr io.Writer, limit int64) error {
 		}
 		if _, err := io.CopyN(w, r, size); err != nil {
 			return fmt.Errorf("read frame payload: %w", err)
+		}
+	}
+}
+
+// ExecSession is a running non-TTY exec with its hijacked connection.
+// Read its output with Demux; Write sends stdin when the exec was created
+// with AttachStdin.
+type ExecSession struct {
+	c    *Client
+	id   string
+	conn io.ReadWriteCloser
+}
+
+// StartExec creates and starts a non-TTY exec in container.
+func (c *Client) StartExec(ctx context.Context, container string, cfg ExecConfig) (*ExecSession, error) {
+	cfg.Tty = false
+	id, err := c.ExecCreate(ctx, container, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("exec create: %w", err)
+	}
+	conn, err := c.ExecStart(ctx, id, false, 0, 0)
+	if err != nil {
+		return nil, fmt.Errorf("exec start: %w", err)
+	}
+	return &ExecSession{c: c, id: id, conn: conn}, nil
+}
+
+// Demux reads the output until the stream ends; see DemuxFunc.
+func (s *ExecSession) Demux(fn func(stream int, p []byte) error) error {
+	return DemuxFunc(s.conn, fn)
+}
+
+// Write sends data to the process's stdin.
+func (s *ExecSession) Write(p []byte) (int, error) { return s.conn.Write(p) }
+
+// CloseWrite ends the process's stdin.
+func (s *ExecSession) CloseWrite() error {
+	hc, ok := s.conn.(halfCloser)
+	if !ok {
+		return errors.New("the connection cannot signal the end of stdin")
+	}
+	return hc.CloseWrite()
+}
+
+// Close drops the connection. The process keeps running until it exits.
+func (s *ExecSession) Close() error { return s.conn.Close() }
+
+// Wait returns the exit code once Podman records it. The stream can end a
+// moment before that.
+func (s *ExecSession) Wait(ctx context.Context) (int, error) {
+	for {
+		st, err := s.c.ExecInspect(ctx, s.id)
+		if err != nil {
+			return 0, err
+		}
+		if !st.Running {
+			return st.ExitCode, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }

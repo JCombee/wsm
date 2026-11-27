@@ -118,6 +118,14 @@ func probe(spec string) int {
 		// Runs inside a workspace container; see svcgrants_test.go.
 		return sqlProbe(os.Stdin, os.Stdout)
 	}
+	if kind == "tenant" {
+		// Runs as a control-room user, or another user; see tenant_test.go.
+		return tenantProbe(os.Stdin, os.Stdout)
+	}
+	if kind == "procowners" {
+		// Runs as any user; see TestHidepid.
+		return procOwnersProbe(os.Stdout)
+	}
 	var err error
 	switch kind {
 	case "unix", "tcp":

@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JCombee/wsm/internal/controlroom"
+	"github.com/JCombee/wsm/internal/cruid"
+	"github.com/JCombee/wsm/internal/netpolicy"
 	"github.com/JCombee/wsm/internal/projectuid"
 )
 
@@ -49,6 +52,25 @@ func (f *fakeOps) AllowService(_ context.Context, uid, port int) error {
 }
 func (f *fakeOps) RevokeService(_ context.Context, uid, port int) error {
 	return f.record(fmt.Sprintf("revoke %d %d", uid, port))
+}
+func (f *fakeOps) CreateControlRoomUser(_ context.Context, crUID, projectUID int) error {
+	return f.record(fmt.Sprintf("create %s for %d", ControlRoomUserName(crUID), projectUID))
+}
+func (f *fakeOps) DeleteControlRoomUser(_ context.Context, crUID, projectUID int) error {
+	return f.record(fmt.Sprintf("delete %s for %d", ControlRoomUserName(crUID), projectUID))
+}
+
+func (f *fakeOps) EnsureControlRoomPod(_ context.Context, crUID, projectUID int, image, s3Image string, _ controlroom.Secrets) error {
+	return f.record(fmt.Sprintf("ensure pod %s for %d %.4s %.4s", ControlRoomUserName(crUID), projectUID, image, s3Image))
+}
+func (f *fakeOps) StartControlRoom(_ context.Context, crUID int) error {
+	return f.record("start pod " + ControlRoomUserName(crUID))
+}
+func (f *fakeOps) StopControlRoom(_ context.Context, crUID int) error {
+	return f.record("stop pod " + ControlRoomUserName(crUID))
+}
+func (f *fakeOps) SetControlRoomEgress(_ context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error {
+	return f.record(fmt.Sprintf("egress %s %v dns=%t", ControlRoomUserName(crUID), rules, dns))
 }
 
 func (f *fakeOps) Calls() []string {
@@ -164,6 +186,16 @@ func TestRejectsInvalidRequests(t *testing.T) {
 		{"empty", ``},
 		{"too large", `{"type":"setup_wsm0","pad":"` + strings.Repeat("a", MaxMessage) + `"}`},
 		{"too large with valid prefix", `{"type":"setup_wsm0"}` + strings.Repeat(" ", MaxMessage)},
+		{"control room without cr_uid", `{"type":"create_control_room_user","uid":50000}`},
+		{"control room without uid", `{"type":"create_control_room_user","cr_uid":60600}`},
+		{"cr_uid below range", `{"type":"create_control_room_user","uid":50000,"cr_uid":60599}`},
+		{"cr_uid above range", `{"type":"delete_control_room_user","uid":50000,"cr_uid":61100}`},
+		{"cr_uid a project uid", `{"type":"create_control_room_user","uid":50000,"cr_uid":50001}`},
+		{"uid a control-room uid", `{"type":"create_control_room_user","uid":60600,"cr_uid":60601}`},
+		{"cr_uid root", `{"type":"create_control_room_user","uid":50000,"cr_uid":0}`},
+		{"cr_uid on a project request", `{"type":"create_project_user","uid":50000,"cr_uid":60600}`},
+		{"control room with a path", `{"type":"create_control_room_user","uid":50000,"cr_uid":60600,"path":"/run"}`},
+		{"cr_uid as string", `{"type":"create_control_room_user","uid":50000,"cr_uid":"60600"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -180,17 +212,21 @@ func TestRejectsInvalidRequests(t *testing.T) {
 
 	// Controls: valid requests do reach the operations.
 	lo, hi := projectuid.Min, projectuid.Max
+	crLo, crHi := cruid.Min, cruid.Max
 	for _, req := range []Request{
 		{Type: TypeCreateProjectUser, UID: &lo},
 		{Type: TypeDeleteProjectUser, UID: &hi},
 		{Type: TypeSetupWSM0},
 		{Type: TypeApplyBaseRules},
+		{Type: TypeCreateControlRoomUser, UID: &lo, CRUID: &crLo},
+		{Type: TypeDeleteControlRoomUser, UID: &hi, CRUID: &crHi},
 	} {
 		if err := clientDo(t, srv, req); err != nil {
 			t.Fatalf("valid %s: %v", req.Type, err)
 		}
 	}
-	want := []string{"create wsm-p-50000", "delete wsm-p-59999", "wsm0", "rules"}
+	want := []string{"create wsm-p-50000", "delete wsm-p-59999", "wsm0", "rules",
+		"create wsm-cr-60600 for 50000", "delete wsm-cr-61099 for 59999"}
 	if got := ops.Calls(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("calls = %v, want %v", got, want)
 	}
@@ -248,6 +284,39 @@ func TestPeerCredRejectsOtherUID(t *testing.T) {
 	}
 	if calls := ops.Calls(); len(calls) != 1 {
 		t.Errorf("calls = %v, want one", calls)
+	}
+}
+
+func TestControlRoomNames(t *testing.T) {
+	if got := ControlRoomUserName(60600); got != "wsm-cr-60600" {
+		t.Errorf("ControlRoomUserName = %q", got)
+	}
+	if got := ControlRoomHome(60600); got != "/home/wsm-cr-60600" {
+		t.Errorf("ControlRoomHome = %q", got)
+	}
+	if got := TenantSocketDir(50000); got != "/run/wsm/tenant/50000" {
+		t.Errorf("TenantSocketDir = %q", got)
+	}
+	if got := tenantTmpfilesFile(50000); got != "/etc/tmpfiles.d/wsm-tenant-50000.conf" {
+		t.Errorf("tenantTmpfilesFile = %q", got)
+	}
+	// Subordinate IDs of control rooms stay apart from projects' and fit
+	// in 32 bits.
+	_, projectLast := SubIDRange(projectuid.Max)
+	first, last := SubIDRange(cruid.Min)
+	_, maxLast := SubIDRange(cruid.Max)
+	if first <= projectLast || maxLast >= 1<<32-1 || last-first != subIDCount-1 {
+		t.Errorf("control-room subordinate IDs %d-%d (max %d) overlap projects (up to %d) or overflow", first, last, maxLast, projectLast)
+	}
+	// The ops refuse UIDs outside their ranges before touching anything.
+	o := &SystemOps{ManagerGroup: "wsm", ManagerUID: 999}
+	for _, ids := range [][2]int{{cruid.Min - 1, projectuid.Min}, {cruid.Min, projectuid.Max + 1}, {projectuid.Min, cruid.Min}} {
+		if err := o.CreateControlRoomUser(context.Background(), ids[0], ids[1]); err == nil {
+			t.Errorf("CreateControlRoomUser(%d, %d) accepted", ids[0], ids[1])
+		}
+		if err := o.DeleteControlRoomUser(context.Background(), ids[0], ids[1]); err == nil {
+			t.Errorf("DeleteControlRoomUser(%d, %d) accepted", ids[0], ids[1])
+		}
 	}
 }
 

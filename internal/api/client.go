@@ -119,6 +119,85 @@ func (c *Client) DeployKey(ctx context.Context, project string) (DeployKey, erro
 	return out, err
 }
 
+// SetMaxSandboxes changes a project's sandbox maximum.
+func (c *Client) SetMaxSandboxes(ctx context.Context, project string, n int) (Project, error) {
+	var out Project
+	err := c.do(ctx, http.MethodPatch, "/v1/projects/"+url.PathEscape(project), UpdateProjectRequest{MaxSandboxes: &n}, &out)
+	return out, err
+}
+
+// ControlRooms lists every project's control room.
+func (c *Client) ControlRooms(ctx context.Context) ([]ControlRoom, error) {
+	var out []ControlRoom
+	err := c.do(ctx, http.MethodGet, "/v1/controlrooms", nil, &out)
+	return out, err
+}
+
+func controlRoomPath(project string) string {
+	return "/v1/projects/" + url.PathEscape(project) + "/controlroom"
+}
+
+// CreateControlRoom gives a project its control-room user and tenant
+// socket.
+func (c *Client) CreateControlRoom(ctx context.Context, project string) (ControlRoom, error) {
+	var out ControlRoom
+	err := c.do(ctx, http.MethodPost, controlRoomPath(project), nil, &out)
+	return out, err
+}
+
+// ControlRoom returns a project's control room.
+func (c *Client) ControlRoom(ctx context.Context, project string) (ControlRoom, error) {
+	var out ControlRoom
+	err := c.do(ctx, http.MethodGet, controlRoomPath(project), nil, &out)
+	return out, err
+}
+
+// SetEnvDeny replaces the env_deny list of a project's control room.
+func (c *Client) SetEnvDeny(ctx context.Context, project string, names []string) (ControlRoom, error) {
+	if names == nil {
+		names = []string{}
+	}
+	var out ControlRoom
+	err := c.do(ctx, http.MethodPut, controlRoomPath(project)+"/env-deny", EnvDenyRequest{Names: names}, &out)
+	return out, err
+}
+
+// SetControlRoomEgress replaces the egress allowlist (CIDR:PORT strings)
+// and the DNS switch of a project's control room.
+func (c *Client) SetControlRoomEgress(ctx context.Context, project string, allow []string, dns bool) (ControlRoom, error) {
+	if allow == nil {
+		allow = []string{}
+	}
+	var out ControlRoom
+	err := c.do(ctx, http.MethodPut, controlRoomPath(project)+"/egress", EgressRequest{Allow: allow, DNS: dns}, &out)
+	return out, err
+}
+
+// SetControlRoomImages records the approved image IDs of a project's
+// control room.
+func (c *Client) SetControlRoomImages(ctx context.Context, project, image, s3Image string) (ControlRoom, error) {
+	var out ControlRoom
+	err := c.do(ctx, http.MethodPut, controlRoomPath(project)+"/images", ImagesRequest{Image: image, S3Image: s3Image}, &out)
+	return out, err
+}
+
+// StartControlRoom starts the pod of a project's control room; it returns
+// before the pod is up.
+func (c *Client) StartControlRoom(ctx context.Context, project string) error {
+	return c.do(ctx, http.MethodPost, controlRoomPath(project)+"/start", nil, nil)
+}
+
+// StopControlRoom stops the pod of a project's control room.
+func (c *Client) StopControlRoom(ctx context.Context, project string) error {
+	return c.do(ctx, http.MethodPost, controlRoomPath(project)+"/stop", nil, nil)
+}
+
+// DeleteControlRoom removes a project's control-room user and tenant
+// socket.
+func (c *Client) DeleteControlRoom(ctx context.Context, project string) error {
+	return c.do(ctx, http.MethodDelete, controlRoomPath(project), nil, nil)
+}
+
 // DeleteProject deletes a project with all its sandboxes.
 func (c *Client) DeleteProject(ctx context.Context, project string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/projects/"+url.PathEscape(project), nil, nil)

@@ -28,6 +28,16 @@ const (
 // bytes. The CHECK constraint in migration 00003 uses the same number.
 const MaxContainerfile = 256 << 10
 
+// Bounds of projects.max_sandboxes; the CHECK constraint in migration 00011
+// uses the same numbers.
+const (
+	DefaultMaxSandboxes = 5
+	MaxMaxSandboxes     = 1000
+)
+
+// ValidMaxSandboxes reports whether n is a valid sandbox maximum.
+func ValidMaxSandboxes(n int) bool { return n >= 0 && n <= MaxMaxSandboxes }
+
 // Project is one row of the projects table.
 type Project struct {
 	ID        string
@@ -48,6 +58,11 @@ type Project struct {
 	// AppPort is the port the app listens on in the pod; 0 means the
 	// project has no preview (ADR 0017).
 	AppPort int
+	// MaxSandboxes is part of the ceiling: the tenant API creates no
+	// sandbox once the project has this many, counting every sandbox of
+	// the project (ADR 0020). CreateProject stores DefaultMaxSandboxes
+	// for 0.
+	MaxSandboxes int
 	// RepoURL is the project's SSH repository; empty when it has none.
 	// BaseBranch and DeployKeyPub are set exactly when RepoURL is.
 	RepoURL      string
@@ -139,6 +154,26 @@ type Sandbox struct {
 	// HostPort is where the pod publishes the project's app port on
 	// 127.0.0.1; 0 when the sandbox has no preview.
 	HostPort int
+	// Origin says what made the sandbox: OriginCLI, OriginDashboard or
+	// OriginTenant. The tenant API sees only OriginTenant sandboxes.
+	Origin string
+	// The sandbox's own limits, at most the project's; 0 means the
+	// project's limit.
+	CPUMillis int64
+	MemBytes  int64
+	PidsLimit int64
+}
+
+// Sandbox origins.
+const (
+	OriginCLI       = "cli"
+	OriginDashboard = "dashboard"
+	OriginTenant    = "tenant"
+)
+
+// ValidOrigin reports whether o is a sandbox origin.
+func ValidOrigin(o string) bool {
+	return o == OriginCLI || o == OriginDashboard || o == OriginTenant
 }
 
 // Store reads and writes projects, sandboxes and jobs.
@@ -181,6 +216,13 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, userName func(uid
 	if p.ID != "" && !ValidID(p.ID) {
 		return fmt.Errorf("create project %q: %w: id %q", p.Slug, ErrInvalid, p.ID)
 	}
+	if p.MaxSandboxes == 0 {
+		p.MaxSandboxes = DefaultMaxSandboxes
+	}
+	if !ValidMaxSandboxes(p.MaxSandboxes) {
+		return fmt.Errorf("create project %q: %w: max sandboxes %d is outside 0-%d", p.Slug, ErrInvalid,
+			p.MaxSandboxes, MaxMaxSandboxes)
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("create project: %w", err)
@@ -213,12 +255,12 @@ func (s *Store) CreateProject(ctx context.Context, p *Project, userName func(uid
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO projects (id, slug, name, linux_user, linux_uid, image_source,
 			image_ref, containerfile, cpu_limit, mem_limit, pids_limit, created_at,
-			repo_url, base_branch, deploy_key_pub, deploy_key_priv_enc, app_port)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			repo_url, base_branch, deploy_key_pub, deploy_key_priv_enc, app_port, max_sandboxes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.Slug, p.Name, p.LinuxUser, p.LinuxUID, p.ImageSource,
 		p.ImageRef, nullString(p.Containerfile), p.CPUMillis, p.MemBytes, p.PidsLimit,
 		formatTime(p.CreatedAt), nullString(p.RepoURL), nullString(p.BaseBranch),
-		nullString(p.DeployKeyPub), nullBytes(p.DeployKeySealed), nullInt(p.AppPort))
+		nullString(p.DeployKeyPub), nullBytes(p.DeployKeySealed), nullInt(p.AppPort), p.MaxSandboxes)
 	if err != nil {
 		return fmt.Errorf("create project %q: %w", p.Slug, mapErr(err))
 	}
@@ -232,6 +274,8 @@ func nullString(s string) sql.NullString { return sql.NullString{String: s, Vali
 
 func nullInt(n int) sql.NullInt64 { return sql.NullInt64{Int64: int64(n), Valid: n != 0} }
 
+func nullInt64(n int64) sql.NullInt64 { return sql.NullInt64{Int64: n, Valid: n != 0} }
+
 func nullBytes(b []byte) any {
 	if len(b) == 0 {
 		return nil
@@ -241,7 +285,7 @@ func nullBytes(b []byte) any {
 
 const projectColumns = `id, slug, name, linux_user, linux_uid, image_source, image_ref,
 	containerfile, cpu_limit, mem_limit, pids_limit, created_at,
-	repo_url, base_branch, deploy_key_pub, app_port`
+	repo_url, base_branch, deploy_key_pub, app_port, max_sandboxes`
 
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var p Project
@@ -250,7 +294,7 @@ func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var appPort sql.NullInt64
 	if err := row.Scan(&p.ID, &p.Slug, &p.Name, &p.LinuxUser, &p.LinuxUID, &p.ImageSource,
 		&p.ImageRef, &containerfile, &p.CPUMillis, &p.MemBytes, &p.PidsLimit, &created,
-		&repo, &branch, &pub, &appPort); err != nil {
+		&repo, &branch, &pub, &appPort, &p.MaxSandboxes); err != nil {
 		return p, mapErr(err)
 	}
 	p.AppPort = int(appPort.Int64)
@@ -331,6 +375,32 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	return nil
 }
 
+// SetProjectMaxSandboxes changes a project's sandbox maximum (ADR 0020).
+func (s *Store) SetProjectMaxSandboxes(ctx context.Context, id string, n int) error {
+	if !ValidMaxSandboxes(n) {
+		return fmt.Errorf("set max sandboxes of project %s: %w: %d is outside 0-%d", id, ErrInvalid, n, MaxMaxSandboxes)
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE projects SET max_sandboxes = ? WHERE id = ?`, n, id)
+	if err != nil {
+		return fmt.Errorf("set max sandboxes of project %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("set max sandboxes of project %s: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// CountSandboxes returns the number of sandboxes of a project, whatever
+// made them.
+func (s *Store) CountSandboxes(ctx context.Context, projectID string) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM sandboxes WHERE project_id = ?`, projectID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count sandboxes of project %s: %w", projectID, err)
+	}
+	return n, nil
+}
+
 // CreateSandbox inserts sb; sb.ID, sb.PodName and sb.CreatedAt are filled in.
 // podName derives the pod name from the new ID.
 func (s *Store) CreateSandbox(ctx context.Context, sb *Sandbox, podName func(id string) string) error {
@@ -344,12 +414,22 @@ func (s *Store) CreateSandbox(ctx context.Context, sb *Sandbox, podName func(id 
 	if sb.Status == "" {
 		sb.Status = StatusCreated
 	}
+	if sb.Origin == "" {
+		sb.Origin = OriginCLI
+	}
+	if !ValidOrigin(sb.Origin) {
+		return fmt.Errorf("create sandbox %q: %w: origin %q", sb.Slug, ErrInvalid, sb.Origin)
+	}
+	if sb.CPUMillis < 0 || sb.MemBytes < 0 || sb.PidsLimit < 0 {
+		return fmt.Errorf("create sandbox %q: %w: negative limit", sb.Slug, ErrInvalid)
+	}
 	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO sandboxes (id, project_id, slug, status, pod_name, created_at, branch,
-			mcp_token_hash, host_port)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			mcp_token_hash, host_port, origin, cpu_limit, mem_limit, pids_limit)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sb.ID, sb.ProjectID, sb.Slug, sb.Status, sb.PodName, formatTime(sb.CreatedAt),
-		nullString(sb.Branch), nullString(sb.MCPTokenHash), nullInt(sb.HostPort))
+		nullString(sb.Branch), nullString(sb.MCPTokenHash), nullInt(sb.HostPort),
+		sb.Origin, nullInt64(sb.CPUMillis), nullInt64(sb.MemBytes), nullInt64(sb.PidsLimit))
 	if err != nil {
 		return fmt.Errorf("create sandbox %q: %w", sb.Slug, mapErr(err))
 	}
@@ -357,18 +437,20 @@ func (s *Store) CreateSandbox(ctx context.Context, sb *Sandbox, podName func(id 
 }
 
 const sandboxColumns = `id, project_id, slug, status, pod_name, created_at, last_activity_at,
-	branch, seeded_at, mcp_token_hash, host_port`
+	branch, seeded_at, mcp_token_hash, host_port, origin, cpu_limit, mem_limit, pids_limit`
 
 func scanSandbox(row interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
 	var created string
 	var activity, branch, seeded, tokenHash sql.NullString
-	var hostPort sql.NullInt64
+	var hostPort, cpu, mem, pids sql.NullInt64
 	if err := row.Scan(&sb.ID, &sb.ProjectID, &sb.Slug, &sb.Status, &sb.PodName,
-		&created, &activity, &branch, &seeded, &tokenHash, &hostPort); err != nil {
+		&created, &activity, &branch, &seeded, &tokenHash, &hostPort,
+		&sb.Origin, &cpu, &mem, &pids); err != nil {
 		return sb, mapErr(err)
 	}
 	sb.HostPort = int(hostPort.Int64)
+	sb.CPUMillis, sb.MemBytes, sb.PidsLimit = cpu.Int64, mem.Int64, pids.Int64
 	sb.Branch = branch.String
 	sb.MCPTokenHash = tokenHash.String
 	if seeded.Valid {

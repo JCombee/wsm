@@ -1,0 +1,67 @@
+package controlroom
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestOperatorHeaders(t *testing.T) {
+	s, err := NewSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := Operator{StackID: "app", CompanyName: "App", UserID: "wsm-owner", Email: "owner@wsm.invalid", Name: "wsm owner"}
+	h, err := op.Headers(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"x-paperclip-cloud-tenant-token":           s.TenantToken,
+		"x-paperclip-cloud-user-id":                "wsm-owner",
+		"x-paperclip-cloud-user-email":             "owner@wsm.invalid",
+		"x-paperclip-cloud-user-name":              "wsm owner",
+		"x-paperclip-cloud-stack-id":               "app",
+		"x-paperclip-cloud-stack-role":             "owner",
+		"x-paperclip-cloud-paperclip-company-name": "App",
+	}
+	if len(h) != len(want) {
+		t.Errorf("%d headers, want %d", len(h), len(want))
+	}
+	for k, v := range want {
+		if got := h.Get(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
+	for _, bad := range []Operator{
+		{StackID: "", CompanyName: "App", UserID: "u", Email: "e", Name: "n"},
+		{StackID: "app", CompanyName: "App\r\nX-Evil: 1", UserID: "u", Email: "e", Name: "n"},
+		{StackID: "app", CompanyName: "App", UserID: "u", Email: "e", Name: strings.Repeat("n", 129)},
+		{StackID: "app", CompanyName: "Äpp", UserID: "u", Email: "e", Name: "n"},
+	} {
+		if _, err := bad.Headers(s); err == nil {
+			t.Errorf("Headers accepted %+v", bad)
+		}
+	}
+	if _, err := op.Headers(Secrets{}); err == nil {
+		t.Error("Headers accepted empty secrets")
+	}
+}
+
+// TestPinsMatchContainerfile keeps the pins in Go equal to the defaults in
+// deploy/controlroom/Containerfile.
+func TestPinsMatchContainerfile(t *testing.T) {
+	data, err := os.ReadFile("../../deploy/controlroom/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := string(data)
+	for _, line := range []string{"ARG BASE=" + BaseImage, "ARG PAPERCLIP_VERSION=" + PaperclipVersion} {
+		if !strings.Contains(cf, "\n"+line+"\n") {
+			t.Errorf("Containerfile lacks %q", line)
+		}
+	}
+	if !strings.Contains(S3ImageRef, "@sha256:") || !strings.Contains(BaseImage, "@sha256:") {
+		t.Error("an image is not pinned by digest")
+	}
+}

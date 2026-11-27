@@ -1,5 +1,9 @@
 # The wsm manager. Runs as wsm; reaches the project Podman sockets through
 # group wsm (ADR 0002) and wsm-helper through /run/wsm/helper.sock.
+#
+# It creates one tenant socket per control room in /run/wsm/tenant and
+# keeps it in systemd's fd store (ADR 0021), so the socket, and a control
+# room's bind mount of it, survive a restart of wsm.
 [Unit]
 Description=wsm workspace manager
 Requires=wsm.socket wsm-helper.socket
@@ -14,12 +18,16 @@ Group=wsm
 EnvironmentFile=-/etc/wsm/wsm.env
 ExecStart=/usr/local/bin/wsm serve $WSM_SERVE_FLAGS
 Restart=on-failure
+NotifyAccess=main
+FileDescriptorStoreMax=1024
+FileDescriptorStorePreserve=yes
 StateDirectory=wsm
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
+ReadWritePaths=-/run/wsm/tenant
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

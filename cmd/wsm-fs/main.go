@@ -3,9 +3,14 @@
 // user through exec, so it can do nothing the agent cannot do. Usage:
 //
 //	wsm-fs list|stat|read|write
+//	wsm-fs exec <pidfile> <timeout-seconds> -- <argv...>
+//	wsm-fs stop <pidfile> <grace-seconds>
+//	wsm-fs ready
 //
-// It reads one JSON request from stdin and writes one JSON response to
-// stdout (internal/fsproto). It exits non-zero only when it cannot answer.
+// The file operations read one JSON request from stdin and write one JSON
+// response to stdout (internal/fsproto). They exit non-zero only when they
+// cannot answer. exec, stop and ready serve the tenant API (ADR 0020); see
+// internal/fsproto for their contract.
 package main
 
 import (
@@ -18,11 +23,24 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/JCombee/wsm/internal/fsproto"
 )
 
 func main() {
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case fsproto.OpExec:
+			os.Exit(runExec(os.Args[2:], fsproto.ExecPIDDir, procIO{os.Stdin, os.Stdout, os.Stderr},
+				fsproto.ExecKillAfter*time.Second))
+		case fsproto.OpStop:
+			os.Exit(runStop(os.Args[2:], fsproto.ExecPIDDir, os.Stdout, os.Stderr, 3*time.Second))
+		case fsproto.OpReady:
+			fmt.Fprintln(os.Stdout, "ok")
+			os.Exit(0)
+		}
+	}
 	if len(os.Args) != 2 {
 		fmt.Fprintln(os.Stderr, "usage: wsm-fs list|stat|read|write < request.json")
 		os.Exit(2)

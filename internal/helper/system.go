@@ -61,6 +61,9 @@ func SubIDRange(uid int) (first, last int64) {
 type SystemOps struct {
 	// ManagerGroup is the group that may use the project Podman sockets.
 	ManagerGroup string
+	// ManagerUID is the manager's UID; it owns the tenant socket
+	// directories.
+	ManagerUID int
 	// WSM0Addr is the IPv4 address of wsm0.
 	WSM0Addr netip.Addr
 	// MCPPort is the port of the MCP server on wsm0.
@@ -70,6 +73,9 @@ type SystemOps struct {
 
 	// runPodman replaces the podman runner of the service user in tests.
 	runPodman func(ctx context.Context, a account, stdin *strings.Reader, args ...string) (string, error)
+	// runNft and runSystemctl replace nft and systemctl --user in tests.
+	runNft       func(ctx context.Context, script string) error
+	runSystemctl func(ctx context.Context, a account, args ...string) (string, error)
 }
 
 func (o *SystemOps) logf(format string, args ...any) {
@@ -158,7 +164,13 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // lookupUser returns the passwd entry for the project user of uid. It
 // fails when the name or the UID belongs to anything else.
 func lookupUser(uid int) (*user.User, error) {
-	name := UserName(uid)
+	return lookupAccount(UserName(uid), uid, HomeDir(uid))
+}
+
+// lookupAccount returns the passwd entry of the user name with uid and
+// home, or nil when neither the name nor the UID exists. It fails when
+// they exist but do not belong together.
+func lookupAccount(name string, uid int, home string) (*user.User, error) {
 	byName, nameErr := user.Lookup(name)
 	byID, idErr := user.LookupId(strconv.Itoa(uid))
 	var unknownName user.UnknownUserError
@@ -172,8 +184,8 @@ func lookupUser(uid int) (*user.User, error) {
 		return nil, fmt.Errorf("look up uid %d: %w", uid, idErr)
 	case byName == nil || byID == nil || byName.Uid != byID.Uid || byName.Username != byID.Username:
 		return nil, fmt.Errorf("uid %d and user %s do not belong together", uid, name)
-	case byName.HomeDir != HomeDir(uid):
-		return nil, fmt.Errorf("user %s has home %q, want %q", name, byName.HomeDir, HomeDir(uid))
+	case byName.HomeDir != home:
+		return nil, fmt.Errorf("user %s has home %q, want %q", name, byName.HomeDir, home)
 	}
 	return byName, nil
 }
@@ -262,7 +274,12 @@ func groupExists(name string, gid int) bool {
 }
 
 func (o *SystemOps) ensureSubIDs(ctx context.Context, uid int) error {
-	name := UserName(uid)
+	return o.ensureSubIDsFor(ctx, UserName(uid), uid)
+}
+
+// ensureSubIDsFor gives the user name the subordinate IDs derived from uid,
+// unless it has an entry already.
+func (o *SystemOps) ensureSubIDsFor(ctx context.Context, name string, uid int) error {
 	first, last := SubIDRange(uid)
 	r := fmt.Sprintf("%d-%d", first, last)
 	for _, f := range []struct{ file, flag string }{
@@ -407,12 +424,26 @@ func (o *SystemOps) DeleteProjectUser(ctx context.Context, uid int) error {
 	if err := o.revokeAllServices(ctx, uid); err != nil {
 		return fmt.Errorf("revoke service grants of %s: %w", name, err)
 	}
-	if u != nil {
+	return o.teardownUser(ctx, projectAccount(uid), u != nil, []string{
+		HomeDir(uid),
+		filepath.Dir(PodmanSocket(uid)),
+		tmpfilesFile(uid),
+		filepath.Join(lingerDir, name),
+	})
+}
+
+// teardownUser removes the account a, when it exists, with everything it
+// owns: processes, Podman state, subordinate IDs, linger, the user and its
+// group; then the paths, which are derived from validated UIDs only. A
+// missing user is not an error, so a partial earlier run can be finished.
+func (o *SystemOps) teardownUser(ctx context.Context, a account, exists bool, paths []string) error {
+	name, uid := a.name, a.uid
+	if exists {
 		o.logf("deleting user %s", name)
 		// Best effort: remove the user's containers, images and volumes
 		// while its Podman still runs.
 		if _, err := os.Stat(fmt.Sprintf("/run/user/%d/bus", uid)); err == nil {
-			if _, err := runAsUser(ctx, uid, "podman", "system", "reset", "--force"); err != nil {
+			if _, err := runAs(ctx, a, nil, "podman", "system", "reset", "--force"); err != nil {
 				o.logf("podman system reset for %s: %v", name, err)
 			}
 		}
@@ -446,14 +477,9 @@ func (o *SystemOps) DeleteProjectUser(ctx context.Context, uid int) error {
 			return err
 		}
 	}
-	// What userdel or logind may leave behind. All paths are derived from
-	// the UID. RemoveAll does not follow symlinks below the root it is given.
-	for _, p := range []string{
-		HomeDir(uid),
-		filepath.Dir(PodmanSocket(uid)),
-		tmpfilesFile(uid),
-		filepath.Join(lingerDir, name),
-	} {
+	// What userdel or logind may leave behind. RemoveAll does not follow
+	// symlinks below the root it is given.
+	for _, p := range paths {
 		if err := os.RemoveAll(p); err != nil {
 			return fmt.Errorf("remove %s: %w", p, err)
 		}

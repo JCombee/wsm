@@ -1,0 +1,133 @@
+# The control room image (ADR 0023): Paperclip with the wsm provider plugin
+# as an image-owned bundle, locked down by its managed config. It also runs
+# the control room's PostgreSQL and its start check; the object store has its
+# own image. Build it with the repository root as the context:
+#
+#   podman build --pull=never -f deploy/controlroom/Containerfile .
+#
+# wsm's builder copies only deploy/controlroom and
+# integrations/paperclip-provider (without node_modules and dist) into a
+# clean context with that layout. The owner approves the image ID that comes
+# out; it is part of the ceiling (CLAUDE.md invariant 16).
+
+# node:24-trixie-slim as pulled on 24 November 2026 (spike 07).
+ARG BASE=docker.io/library/node@sha256:6709bf854652e2d21610e952df82ff9c0b98cc7315acdce75236bbb66bd8aa06
+
+# The plugin is checked, tested and built here; only its output goes into
+# the image. A plugin that fails its typecheck or a test gives no image.
+FROM ${BASE} AS plugin
+WORKDIR /build
+COPY integrations/paperclip-provider/package.json integrations/paperclip-provider/package-lock.json integrations/paperclip-provider/tsconfig.json ./
+RUN npm ci --no-audit --no-fund >npm-ci.log 2>&1 || { tail -30 npm-ci.log; exit 1; }
+COPY integrations/paperclip-provider/src ./src
+COPY integrations/paperclip-provider/test ./test
+RUN npm run -s typecheck \
+ && { npm test >test.tap 2>&1 || { tail -60 test.tap; exit 1; }; } \
+ && npm run -s build \
+ && npm prune --omit=dev --no-audit --no-fund >/dev/null 2>&1
+
+FROM ${BASE}
+ARG BASE
+ARG PAPERCLIP_VERSION=2026.1117.0
+LABEL org.opencontainers.image.title=wsm-control-room wsm.base=${BASE} wsm.paperclip=${PAPERCLIP_VERSION}
+ENV PAPERCLIP_TELEMETRY_DISABLED=1 \
+    DO_NOT_TRACK=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false \
+    LANG=C.UTF-8
+# The lock, part of the approved image (spike 07, checked against the
+# source of 2026.1117.0):
+# - plugins.autoInstall: Paperclip installs the image's wsm bundle itself; a
+#   managed instance activates only auto-installed bundles and loads nothing
+#   from npm or the file system.
+# - environments: the instance's one managed sandbox environment, provider
+#   wsm.
+# - enableManagedSandboxOnly: a run that would land on the local environment
+#   goes to that environment, or fails; a board user cannot switch it off.
+# - The hidden setting answers every plugin management route with 403.
+# The catalog version must be the installed Paperclip version; a step below
+# checks it.
+ENV PAPERCLIP_MANAGED_CONFIG="{\"v\":1,\"mode\":\"cloud\",\"catalogVersion\":\"${PAPERCLIP_VERSION}\",\"features\":{\"enableManagedSandboxOnly\":true,\"enableOwnerInstanceAdmin\":true},\"plugins\":{\"autoInstall\":[\"wsm\"]},\"environments\":[{\"name\":\"wsm\",\"provider\":\"wsm\",\"config\":{}}]}" \
+    PAPERCLIP_HIDDEN_SETTINGS=instance.plugins
+# git: Paperclip manages the project workspaces with it. It never holds a
+# credential (invariant 15).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+# npm 11 skips install scripts unless allowed; embedded-postgres needs its
+# postinstall (spike 05). A control room never runs a local agent (invariant
+# 12), so the native agent CLIs that Paperclip's package carries (about
+# 2.1 GB) are removed in the same step: they never reach a layer.
+RUN npm install -g --no-audit --no-fund --prefix /opt/paperclip \
+      --allow-scripts=@embedded-postgres/linux-x64,@paperclipai/server,ssh2,protobufjs \
+      "paperclipai@${PAPERCLIP_VERSION}" \
+ && npm cache clean --force \
+ && cd /opt/paperclip/lib/node_modules/paperclipai/node_modules \
+ && rm -rf @openai/codex-linux-x64 @anthropic-ai/claude-agent-sdk-linux-x64 \
+      @anthropic-ai/claude-agent-sdk-linux-x64-musl @github/copilot-linux-x64 @cursor/sdk-linux-x64 \
+      opencode-linux-x64 opencode-linux-x64-baseline opencode-ai/bin/opencode.exe \
+      @paperclipai/server/node_modules/@openai/codex-linux-x64 \
+      @paperclipai/server/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64 \
+      @paperclipai/server/provider-assets/copilot \
+ && rm -rf /root/.npm /tmp/*
+# The lock must parse and name the installed version.
+RUN node -e ' \
+  const c = JSON.parse(process.env.PAPERCLIP_MANAGED_CONFIG); \
+  const v = require("/opt/paperclip/lib/node_modules/paperclipai/package.json").version; \
+  if (c.catalogVersion !== v || c.mode !== "cloud" || c.plugins.autoInstall.join() !== "wsm") { \
+    console.error("managed config does not match Paperclip " + v); process.exit(1); \
+  }'
+# A managed instance starts every plugin worker with `--import` of the tsx
+# loader at the place Paperclip's own (monorepo) image keeps it: cli/ next
+# to the server package. The npm package keeps tsx under the server package
+# instead, so its plugins fail with "Managed plugin runtime loader is
+# missing from the current image". This copies tsx, and the esbuild it
+# imports, to that place; Paperclip itself is unchanged. Check it again at
+# every Paperclip upgrade.
+RUN node -e ' \
+  const fs = require("node:fs"), path = require("node:path"); \
+  const scope = "/opt/paperclip/lib/node_modules/paperclipai/node_modules/@paperclipai"; \
+  const find = (name, from) => { \
+    for (let d = from; d !== path.dirname(d); d = path.dirname(d)) { \
+      const p = path.join(d, "node_modules", name); \
+      if (fs.existsSync(path.join(p, "package.json"))) return p; \
+    } \
+    throw new Error(name + " not found from " + from); \
+  }; \
+  const tsx = path.join(scope, "server/node_modules/tsx"); \
+  const esbuild = find("esbuild", tsx); \
+  const platform = find("@esbuild/linux-x64", esbuild); \
+  const dest = path.join(scope, "cli/node_modules"); \
+  for (const [from, to] of [[tsx, "tsx"], [esbuild, "esbuild"], [platform, "@esbuild/linux-x64"]]) \
+    fs.cpSync(from, path.join(dest, to), { recursive: true, dereference: true }); \
+  const v = (p) => JSON.parse(fs.readFileSync(path.join(p, "package.json"), "utf8")).version; \
+  console.log("tsx", v(tsx), "esbuild", v(esbuild), "from", path.relative(scope, esbuild)); \
+  ' >/opt/paperclip/.wsm-tsx-loader.txt
+# The plugin is an image-owned bundle in Paperclip's distribution catalog
+# (PAPERCLIP_BUNDLED_PLUGIN_ROOT): Paperclip verifies it against the
+# catalog's digest at every boot and, on a managed instance, installs it
+# itself and activates nothing else.
+COPY --from=plugin /build/package.json /opt/wsm-plugins/distribution/wsm/package.json
+COPY --from=plugin /build/dist /opt/wsm-plugins/distribution/wsm/dist
+COPY --from=plugin /build/node_modules /opt/wsm-plugins/distribution/wsm/node_modules
+COPY --from=plugin /build/test.tap /opt/wsm-build/
+COPY deploy/controlroom/catalog.mjs /opt/wsm-build/catalog.mjs
+# The start scripts of the pod's PostgreSQL and its start check.
+COPY deploy/controlroom/postgres.sh deploy/controlroom/init.mjs /opt/wsm-cr/
+# The data volumes mount on /paperclip and /pgdata. User 1000 owns them, so
+# a volume takes that owner on first use. A bundle may hold no symlinks
+# (npm's .bin links go), and the digest covers the file modes, so it is
+# computed last.
+RUN install -d -o 1000 -g 1000 -m 0700 /paperclip /pgdata \
+ && chmod 0555 /opt/wsm-cr/postgres.sh && chmod 0444 /opt/wsm-cr/init.mjs \
+ && find /opt/wsm-plugins -type l -delete \
+ && chmod -R a-w /opt/wsm-plugins/distribution/wsm /opt/paperclip /opt/wsm-cr \
+ && node /opt/wsm-build/catalog.mjs /opt/wsm-plugins/distribution wsm wsm.sandbox-provider wsm \
+      >/opt/wsm-build/catalog.txt \
+ && chmod -R a-w /opt/wsm-plugins /opt/wsm-build
+ENV PATH=/opt/paperclip/bin:/usr/local/bin:/usr/bin:/bin \
+    HOME=/paperclip \
+    PAPERCLIP_BUNDLED_PLUGIN_ROOT=/opt/wsm-plugins
+USER 1000:1000
+WORKDIR /paperclip
+CMD ["paperclipai", "onboard", "--yes", "--no-install-service", "-d", "/paperclip/pc"]

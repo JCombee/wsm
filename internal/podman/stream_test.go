@@ -157,3 +157,48 @@ func TestRunInput(t *testing.T) {
 		t.Errorf("Output on exit 1: %v", err)
 	}
 }
+
+func TestDemuxFunc(t *testing.T) {
+	big := strings.Repeat("x", demuxChunk+10)
+	tests := []struct {
+		name    string
+		in      []byte
+		want    []string
+		wantErr string
+	}{
+		{"empty", nil, nil, ""},
+		{"two streams", join(frame(1, "out"), frame(2, "err")), []string{"1:out", "2:err"}, ""},
+		{"zero-length frame", join(frame(1, ""), frame(1, "x")), []string{"1:x"}, ""},
+		{"large frame in pieces", frame(2, big), []string{"2:" + big[:demuxChunk], "2:" + big[demuxChunk:]}, ""},
+		{"truncated payload", frame(1, "abcdef")[:10], nil, "frame payload"},
+		{"stdin stream", frame(0, "x"), nil, "unexpected stream"},
+		{"non-zero padding", []byte{1, 1, 0, 0, 0, 0, 0, 0}, nil, "malformed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			err := DemuxFunc(bytes.NewReader(tt.in), func(stream int, p []byte) error {
+				got = append(got, fmt.Sprintf("%d:%s", stream, p))
+				return nil
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Join(got, "|") != strings.Join(tt.want, "|") {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+	// The callback's error stops the demux.
+	stop := fmt.Errorf("stop")
+	err := DemuxFunc(bytes.NewReader(join(frame(1, "a"), frame(1, "b"))), func(int, []byte) error { return stop })
+	if err != stop {
+		t.Errorf("err = %v, want the callback's", err)
+	}
+}

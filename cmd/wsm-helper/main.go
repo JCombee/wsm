@@ -82,6 +82,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	srv := &helper.Server{
 		Ops: &helper.SystemOps{
 			ManagerGroup: "wsm",
+			ManagerUID:   int(uid),
 			WSM0Addr:     netip.MustParseAddr(netpolicy.DefaultWSM0Addr),
 			MCPPort:      netpolicy.DefaultMCPPort,
 			Logf:         logger.Printf,

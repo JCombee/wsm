@@ -11,6 +11,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/JCombee/wsm/internal/controlroom"
+	"github.com/JCombee/wsm/internal/netpolicy"
 )
 
 // Ops are the privileged operations behind the request types.
@@ -29,6 +32,23 @@ type Ops interface {
 	AllowService(ctx context.Context, uid, port int) error
 	// RevokeService takes that again; a missing grant is not an error.
 	RevokeService(ctx context.Context, uid, port int) error
+	// CreateControlRoomUser creates the control-room user crUID for the
+	// project of projectUID, with its tenant socket directory (ADR 0020).
+	CreateControlRoomUser(ctx context.Context, crUID, projectUID int) error
+	// DeleteControlRoomUser removes that user and its files again, with
+	// its pod, its units and its egress rules.
+	DeleteControlRoomUser(ctx context.Context, crUID, projectUID int) error
+	// EnsureControlRoomPod writes the Podman secrets and the Quadlet units
+	// of the pod of control room crUID for the project of projectUID
+	// (ADR 0023, 0024). It does not start the pod.
+	EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error
+	// StartControlRoom starts the pod and returns without waiting for it.
+	StartControlRoom(ctx context.Context, crUID int) error
+	// StopControlRoom stops the pod; a pod without units is not an error.
+	StopControlRoom(ctx context.Context, crUID int) error
+	// SetControlRoomEgress replaces the egress allowlist of control room
+	// crUID and its DNS switch (ADR 0025).
+	SetControlRoomEgress(ctx context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error
 }
 
 // Server answers requests from exactly one peer UID: the manager's.
@@ -152,6 +172,22 @@ func describe(r Request) string {
 	if r.UID != nil {
 		fmt.Fprintf(&b, " uid=%d", *r.UID)
 	}
+	if r.CRUID != nil {
+		fmt.Fprintf(&b, " cr_uid=%d", *r.CRUID)
+	}
+	// Image IDs shortened; secrets never.
+	if r.Image != "" {
+		fmt.Fprintf(&b, " image=%.12s", r.Image)
+	}
+	if r.S3Image != "" {
+		fmt.Fprintf(&b, " s3_image=%.12s", r.S3Image)
+	}
+	if r.Egress != nil {
+		fmt.Fprintf(&b, " egress=%d", len(*r.Egress))
+	}
+	if r.DNS != nil {
+		fmt.Fprintf(&b, " dns=%t", *r.DNS)
+	}
 	if r.Service != "" {
 		fmt.Fprintf(&b, " service=%s", r.Service)
 	}
@@ -169,7 +205,8 @@ func describe(r Request) string {
 
 // timeout returns how long an operation of type typ may take.
 func (s *Server) timeout(typ string) time.Duration {
-	if typ == TypePullServiceImage || typ == TypeEnsureServiceInstance {
+	if typ == TypePullServiceImage || typ == TypeEnsureServiceInstance ||
+		typ == TypeEnsureControlRoomPod || typ == TypeStopControlRoom {
 		if s.LongOpTimeout != 0 {
 			return s.LongOpTimeout
 		}
@@ -207,6 +244,22 @@ func (s *Server) do(ctx context.Context, req Request) error {
 		return s.Ops.AllowService(ctx, *req.UID, *req.Port)
 	case TypeRevokeService:
 		return s.Ops.RevokeService(ctx, *req.UID, *req.Port)
+	case TypeCreateControlRoomUser:
+		return s.Ops.CreateControlRoomUser(ctx, *req.CRUID, *req.UID)
+	case TypeDeleteControlRoomUser:
+		return s.Ops.DeleteControlRoomUser(ctx, *req.CRUID, *req.UID)
+	case TypeEnsureControlRoomPod:
+		return s.Ops.EnsureControlRoomPod(ctx, *req.CRUID, *req.UID, req.Image, req.S3Image, *req.Secrets)
+	case TypeStartControlRoom:
+		return s.Ops.StartControlRoom(ctx, *req.CRUID)
+	case TypeStopControlRoom:
+		return s.Ops.StopControlRoom(ctx, *req.CRUID)
+	case TypeSetControlRoomEgress:
+		rules, err := req.EgressRules()
+		if err != nil {
+			return err
+		}
+		return s.Ops.SetControlRoomEgress(ctx, *req.CRUID, rules, *req.DNS)
 	}
 	return fmt.Errorf("unknown request type %q", req.Type)
 }

@@ -76,6 +76,10 @@ var ErrInvalid = db.ErrInvalid
 // ErrState marks an operation that the sandbox's state does not allow.
 var ErrState = errors.New("not allowed in this state")
 
+// ErrCeiling marks a request beyond the project's ceiling: limits above
+// the project's, or a tenant sandbox beyond max_sandboxes (ADR 0020).
+var ErrCeiling = errors.New("beyond the project's ceiling")
+
 // PodName returns the pod name of a sandbox.
 func PodName(sandboxID string) string { return "sbx-" + sandboxID }
 
@@ -128,6 +132,15 @@ type Manager struct {
 	// Grants revokes a sandbox's service grants when it is deleted
 	// (CLAUDE.md invariant 7). Nil means there are none.
 	Grants Grants
+	// ControlRoomUsers creates and removes control-room users; nil means
+	// projects cannot have a control room (ADR 0020).
+	ControlRoomUsers ControlRoomUsers
+	// ControlRoomPods runs the pods of control rooms and applies their
+	// egress; nil means control rooms get no pod (ADR 0023).
+	ControlRoomPods ControlRoomPods
+	// Tenants opens and closes the tenant sockets of control rooms; nil
+	// means no tenant API.
+	Tenants TenantSockets
 	// Host holds host settings that end up in every sandbox.
 	Host Host
 	Logf func(format string, args ...any)
@@ -366,6 +379,11 @@ func (m *Manager) DeleteProject(ctx context.Context, slug string) error {
 		return err
 	}
 	return m.job(ctx, "project.delete", p.ID, func() error {
+		// The control room goes first, so it cannot make new sandboxes
+		// while the project's are removed.
+		if err := m.removeControlRoom(ctx, p); err != nil && !errors.Is(err, db.ErrNotFound) {
+			return fmt.Errorf("delete project %s: %w", p.Slug, err)
+		}
 		sbs, err := m.Store.Sandboxes(ctx, p.ID)
 		if err != nil {
 			return err
@@ -459,6 +477,7 @@ func WorkSpec(p db.Project, sb db.Sandbox, cmd []string, mcpToken string, h Host
 	if h.HelperDir != "" {
 		mounts = []podman.Mount{podman.HelperMount(h.HelperDir, fsproto.Dir)}
 	}
+	cpu, mem, pids := Limits(p, sb)
 	return podman.ContainerSpec{
 		Name:            WorkContainer(sb.ID),
 		Image:           ProjectImage(p),
@@ -472,9 +491,9 @@ func WorkSpec(p db.Project, sb db.Sandbox, cmd []string, mcpToken string, h Host
 		CapDrop:         []string{"ALL"},
 		NoNewPrivileges: true,
 		Resources: &podman.Resources{
-			CPU:    &podman.CPULimit{Quota: p.CPUMillis * cpuPeriod / 1000, Period: cpuPeriod},
-			Memory: &podman.MemoryLimit{Limit: p.MemBytes},
-			Pids:   &podman.PidsLimit{Limit: p.PidsLimit},
+			CPU:    &podman.CPULimit{Quota: cpu * cpuPeriod / 1000, Period: cpuPeriod},
+			Memory: &podman.MemoryLimit{Limit: mem},
+			Pids:   &podman.PidsLimit{Limit: pids},
 		},
 		Volumes: []podman.NamedVolume{
 			{Name: CodeVolume(sb.ID), Dest: WorkspaceDir},
@@ -482,6 +501,22 @@ func WorkSpec(p db.Project, sb db.Sandbox, cmd []string, mcpToken string, h Host
 		},
 		Mounts: mounts,
 	}
+}
+
+// Limits returns the limits a sandbox runs with: its own where it has
+// them, otherwise the project's.
+func Limits(p db.Project, sb db.Sandbox) (cpuMillis, memBytes, pids int64) {
+	cpuMillis, memBytes, pids = p.CPUMillis, p.MemBytes, p.PidsLimit
+	if sb.CPUMillis > 0 {
+		cpuMillis = sb.CPUMillis
+	}
+	if sb.MemBytes > 0 {
+		memBytes = sb.MemBytes
+	}
+	if sb.PidsLimit > 0 {
+		pids = sb.PidsLimit
+	}
+	return cpuMillis, memBytes, pids
 }
 
 // workEnv is the workspace container's environment (plan section 3.4).
@@ -527,13 +562,67 @@ func labels(p db.Project, sb db.Sandbox) map[string]string {
 	return map[string]string{"wsm.project": p.ID, "wsm.sandbox": sb.ID}
 }
 
-// CreateSandbox stores a sandbox and creates its pod, volumes and workspace
-// container. The sandbox is not started. On failure everything is rolled
-// back. The sandbox gets a new MCP bearer token: the database keeps its
-// hash, and only the workspace container's environment has the token.
+// SandboxSpec is the input for a new sandbox.
+type SandboxSpec struct {
+	Slug string
+	// Origin is db.OriginCLI (the default), db.OriginDashboard or
+	// db.OriginTenant. A tenant sandbox also counts against the project's
+	// max_sandboxes.
+	Origin string
+	// The sandbox's limits; 0 means the project's. They must lie between
+	// the minimum of a project setting and the project's own limit.
+	CPUMillis int64
+	MemBytes  int64
+	PidsLimit int64
+}
+
+// validate checks the spec against the project p, the ceiling.
+func (s *SandboxSpec) validate(p db.Project) error {
+	if s.Origin == "" {
+		s.Origin = db.OriginCLI
+	}
+	if !ValidSlug(s.Slug) {
+		return fmt.Errorf("%w: slug %q: use 1-32 lowercase letters, digits and dashes, starting with a letter", ErrInvalid, s.Slug)
+	}
+	if !db.ValidOrigin(s.Origin) {
+		return fmt.Errorf("%w: origin %q", ErrInvalid, s.Origin)
+	}
+	for _, l := range []struct {
+		name         string
+		v, min, ceil int64
+	}{
+		{"cpu_millis", s.CPUMillis, MinCPUMillis, p.CPUMillis},
+		{"mem_bytes", s.MemBytes, MinMemBytes, p.MemBytes},
+		{"pids_limit", s.PidsLimit, MinPids, p.PidsLimit},
+	} {
+		switch {
+		case l.v == 0:
+		case l.v < l.min:
+			return fmt.Errorf("%w: %s %d is below %d", ErrInvalid, l.name, l.v, l.min)
+		case l.v > l.ceil:
+			return fmt.Errorf("%w: %s %d is above the project's %d", ErrCeiling, l.name, l.v, l.ceil)
+		}
+	}
+	return nil
+}
+
+// CreateSandbox creates a sandbox with the project's limits; see
+// CreateSandboxSpec.
 func (m *Manager) CreateSandbox(ctx context.Context, projectSlug, slug string) (db.Sandbox, error) {
-	if !ValidSlug(slug) {
-		return db.Sandbox{}, fmt.Errorf("%w: slug %q: use 1-32 lowercase letters, digits and dashes, starting with a letter", ErrInvalid, slug)
+	return m.CreateSandboxSpec(ctx, projectSlug, SandboxSpec{Slug: slug})
+}
+
+// CreateSandboxSpec stores a sandbox and creates its pod, volumes and
+// workspace container. The sandbox is not started. On failure everything is
+// rolled back. The sandbox gets a new MCP bearer token: the database keeps
+// its hash, and only the workspace container's environment has the token.
+//
+// A tenant sandbox is refused with ErrCeiling once the project has
+// max_sandboxes sandboxes of any origin; the count and the insert happen
+// under the manager's lock, so concurrent creates cannot both pass.
+func (m *Manager) CreateSandboxSpec(ctx context.Context, projectSlug string, spec SandboxSpec) (db.Sandbox, error) {
+	if !ValidSlug(spec.Slug) {
+		return db.Sandbox{}, fmt.Errorf("%w: slug %q: use 1-32 lowercase letters, digits and dashes, starting with a letter", ErrInvalid, spec.Slug)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -541,11 +630,25 @@ func (m *Manager) CreateSandbox(ctx context.Context, projectSlug, slug string) (
 	if err != nil {
 		return db.Sandbox{}, err
 	}
+	if err := spec.validate(p); err != nil {
+		return db.Sandbox{}, err
+	}
+	slug := spec.Slug
+	if spec.Origin == db.OriginTenant {
+		n, err := m.Store.CountSandboxes(ctx, p.ID)
+		if err != nil {
+			return db.Sandbox{}, err
+		}
+		if n >= p.MaxSandboxes {
+			return db.Sandbox{}, fmt.Errorf("%w: project %s has %d of at most %d sandboxes", ErrCeiling, p.Slug, n, p.MaxSandboxes)
+		}
+	}
 	token, tokenHash, err := mcptoken.New()
 	if err != nil {
 		return db.Sandbox{}, err
 	}
-	sb := db.Sandbox{ProjectID: p.ID, Slug: slug, Status: db.StatusCreated, MCPTokenHash: tokenHash}
+	sb := db.Sandbox{ProjectID: p.ID, Slug: slug, Status: db.StatusCreated, MCPTokenHash: tokenHash,
+		Origin: spec.Origin, CPUMillis: spec.CPUMillis, MemBytes: spec.MemBytes, PidsLimit: spec.PidsLimit}
 	if p.HasRepo() {
 		sb.Branch = SandboxBranch(slug)
 	}
@@ -572,7 +675,7 @@ func (m *Manager) CreateSandbox(ctx context.Context, projectSlug, slug string) (
 		}
 		return sb, fmt.Errorf("create sandbox %s/%s: %w", p.Slug, slug, err)
 	}
-	m.logf("sandbox %s/%s created as %s", p.Slug, slug, sb.PodName)
+	m.logf("sandbox %s/%s created as %s (origin %s)", p.Slug, slug, sb.PodName, sb.Origin)
 	return sb, nil
 }
 

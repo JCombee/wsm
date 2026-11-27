@@ -183,6 +183,24 @@ func runProject(e env) error {
 		return tw.Flush()
 	case "block":
 		return runProjectBlock(e, c, args)
+	case "set":
+		if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+			return usageError{"want a project, then --max-sandboxes N"}
+		}
+		fs := newFlags("project set")
+		maxSandboxes := fs.Int("max-sandboxes", -1, "the most sandboxes the tenant API may make, counting all of the project's")
+		if err := fs.Parse(args[1:]); err != nil {
+			return usageError{err.Error()}
+		}
+		if fs.NArg() != 0 || *maxSandboxes < 0 {
+			return usageError{"--max-sandboxes N is required"}
+		}
+		p, err := c.SetMaxSandboxes(e.ctx, args[0], *maxSandboxes)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(e.stdout, "project %s: at most %d sandboxes\n", p.Slug, p.MaxSandboxes)
+		return nil
 	case "delete":
 		if len(args) != 1 {
 			return usageError{"want exactly one project"}
@@ -216,9 +234,9 @@ func runSandbox(e env) error {
 			return err
 		}
 		tw := tabwriter.NewWriter(e.stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "SANDBOX\tSTATUS\tPOD\tCREATED")
+		fmt.Fprintln(tw, "SANDBOX\tSTATUS\tORIGIN\tPOD\tCREATED")
 		for _, sb := range sbs {
-			fmt.Fprintf(tw, "%s/%s\t%s\t%s\t%s\n", sb.Project, sb.Slug, sb.Status, sb.Pod,
+			fmt.Fprintf(tw, "%s/%s\t%s\t%s\t%s\t%s\n", sb.Project, sb.Slug, sb.Status, sb.Origin, sb.Pod,
 				sb.CreatedAt.Local().Format(time.DateTime))
 		}
 		return tw.Flush()

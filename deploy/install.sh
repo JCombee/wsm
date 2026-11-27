@@ -117,6 +117,46 @@ loginctl enable-linger wsm-svc
 SVC_UID=$(id -u wsm-svc)
 install -d -m 0755 -o root -g root /etc/containers/systemd/users/"$SVC_UID"
 
+# Host processes are visible only to their own user (ADR 0022): /proc gets
+# hidepid=invisible, so no project or control-room user can read another
+# user's processes or their argv. Members of group wsm-proc still see every
+# process. polkit needs that to check who is asking, and so does
+# systemd-logind, which runs as root but without CAP_SYS_PTRACE, to place
+# processes in sessions.
+log "hiding other users' processes in /proc"
+getent group wsm-proc >/dev/null || groupadd --system wsm-proc
+PROC_GID=$(getent group wsm-proc | cut -d: -f3)
+PROC_OPTS="hidepid=invisible,gid=$PROC_GID"
+PROC_LINE="proc /proc proc nosuid,nodev,noexec,$PROC_OPTS 0 0"
+PROC_UNITS=()
+for unit in polkit.service systemd-logind.service; do
+	if systemctl cat "$unit" >/dev/null 2>&1; then
+		install -d -m 0755 "/etc/systemd/system/$unit.d"
+		printf '# Written by wsm install.sh (ADR 0022).\n[Service]\nSupplementaryGroups=wsm-proc\n' \
+			>"/etc/systemd/system/$unit.d/wsm-proc.conf"
+		PROC_UNITS+=("$unit")
+	fi
+done
+# systemd-remount-fs applies the fstab line at every boot, before polkit and
+# logind start.
+if grep -qE '^[^#[:space:]]+[[:space:]]+/proc[[:space:]]' /etc/fstab; then
+	if ! grep -qxF "$PROC_LINE" /etc/fstab; then
+		sed -i -E "s|^[^#[:space:]]+[[:space:]]+/proc[[:space:]].*\$|$PROC_LINE|" /etc/fstab
+	fi
+else
+	printf '%s\n' "$PROC_LINE" >>/etc/fstab
+fi
+
+# unit_has_group UNIT GID: true when UNIT does not run, or when its main
+# process already has GID among its groups.
+unit_has_group() {
+	local pid
+	pid=$(systemctl show --property MainPID --value "$1" 2>/dev/null) || pid=0
+	[[ -z $pid || $pid == 0 ]] && return 0
+	awk -v g="$2" '$1 == "Groups:" { for (i = 2; i <= NF; i++) if ($i == g) found = 1 }
+		END { exit !found }' "/proc/$pid/status"
+}
+
 log "installing binaries"
 install -m 0755 -o root -g root "$BIN_SRC/wsm" /usr/local/bin/wsm
 install -m 0755 -o root -g root "$BIN_SRC/wsm-helper" /usr/local/bin/wsm-helper
@@ -143,6 +183,19 @@ done
 systemctl daemon-reload
 systemd-tmpfiles --create /etc/tmpfiles.d/wsm.conf
 
+# polkit restarts cleanly and picks up group wsm-proc. systemd-logind can
+# end sessions when it restarts, so it gets the group at the next boot, and
+# /proc is remounted now only when the running logind already has it.
+if [[ " ${PROC_UNITS[*]} " == *" polkit.service "* ]]; then
+	systemctl try-restart polkit.service
+fi
+PROC_PENDING=
+if unit_has_group systemd-logind.service "$PROC_GID"; then
+	mount -o "remount,$PROC_OPTS" /proc
+else
+	PROC_PENDING=1
+fi
+
 log "starting wsm"
 systemctl enable --now wsm-helper.socket wsm.socket
 systemctl enable wsm-helper.service wsm.service
@@ -152,6 +205,9 @@ systemctl restart wsm.service
 for _ in $(seq 1 30); do
 	if systemctl is-active --quiet wsm.service && nft list table inet wsm >/dev/null 2>&1; then
 		log "wsm is running; base rules loaded"
+		if [[ -n $PROC_PENDING ]]; then
+			log "reboot to hide other users' processes: systemd-logind gets group wsm-proc at its next start (ADR 0022)"
+		fi
 		exit 0
 	fi
 	sleep 1

@@ -52,8 +52,11 @@ type Project struct {
 	RepoURL    string `json:"repo_url,omitempty"`
 	BaseBranch string `json:"base_branch,omitempty"`
 	// AppPort is the app's port in the pod; 0 means no preview.
-	AppPort   int       `json:"app_port,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	AppPort int `json:"app_port,omitempty"`
+	// MaxSandboxes caps the sandboxes the tenant API may make, counting
+	// every sandbox of the project (ADR 0020).
+	MaxSandboxes int       `json:"max_sandboxes"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // DeployKey is the response of GET /v1/projects/{project}/key: the public
@@ -72,8 +75,14 @@ type Sandbox struct {
 	// Branch is agent/<slug> in a project with a repository.
 	Branch string `json:"branch,omitempty"`
 	// PreviewURL is the sandbox's preview, when it has one.
-	PreviewURL string    `json:"preview_url,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	PreviewURL string `json:"preview_url,omitempty"`
+	// Origin is cli, dashboard or tenant: what made the sandbox.
+	Origin string `json:"origin"`
+	// The limits the sandbox runs with.
+	CPUMillis int64     `json:"cpu_millis"`
+	MemBytes  int64     `json:"mem_bytes"`
+	PidsLimit int64     `json:"pids_limit"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // CreateProjectRequest is the body of POST /v1/projects. It has either an
@@ -115,6 +124,11 @@ type Server struct {
 	Broker *broker.Broker
 	// UserName derives a project's Linux user name from its UID.
 	UserName func(uid int) string
+	// ControlRoomUserName derives a control room's Linux user name from
+	// its UID.
+	ControlRoomUserName func(uid int) string
+	// Tenants reports which tenant sockets are open; nil means none are.
+	Tenants TenantStatus
 	// Audit is read by GET /v1/audit; nil disables it.
 	Audit *audit.Log
 	// Enroll creates a one-time passkey registration link; nil disables
@@ -129,12 +143,29 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-// Handler returns the API routes.
-func (s *Server) Handler() http.Handler {
+// Handler returns the API routes for the CLI: sandboxes it creates get
+// origin cli.
+func (s *Server) Handler() http.Handler { return s.handler(db.OriginCLI) }
+
+// DashboardHandler returns the API routes for the dashboard: sandboxes it
+// creates get origin dashboard.
+func (s *Server) DashboardHandler() http.Handler { return s.handler(db.OriginDashboard) }
+
+func (s *Server) handler(origin string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/projects", s.listProjects)
 	mux.HandleFunc("POST /v1/projects", s.createProject)
+	mux.HandleFunc("PATCH /v1/projects/{project}", s.updateProject)
 	mux.HandleFunc("DELETE /v1/projects/{project}", s.deleteProject)
+	mux.HandleFunc("GET /v1/controlrooms", s.listControlRooms)
+	mux.HandleFunc("POST /v1/projects/{project}/controlroom", s.createControlRoom)
+	mux.HandleFunc("GET /v1/projects/{project}/controlroom", s.getControlRoom)
+	mux.HandleFunc("PUT /v1/projects/{project}/controlroom/env-deny", s.setEnvDeny)
+	mux.HandleFunc("PUT /v1/projects/{project}/controlroom/egress", s.setControlRoomEgress)
+	mux.HandleFunc("PUT /v1/projects/{project}/controlroom/images", s.setControlRoomImages)
+	mux.HandleFunc("POST /v1/projects/{project}/controlroom/start", s.startControlRoom)
+	mux.HandleFunc("POST /v1/projects/{project}/controlroom/stop", s.stopControlRoom)
+	mux.HandleFunc("DELETE /v1/projects/{project}/controlroom", s.deleteControlRoom)
 	mux.HandleFunc("POST /v1/projects/{project}/image", s.projectImage)
 	mux.HandleFunc("GET /v1/projects/{project}/key", s.deployKey)
 	mux.HandleFunc("GET /v1/projects/{project}/blocks", s.listBlocks)
@@ -142,7 +173,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{project}/blocks/{block}", s.removeBlock)
 	mux.HandleFunc("GET /v1/services", s.listServices)
 	mux.HandleFunc("GET /v1/sandboxes", s.listSandboxes)
-	mux.HandleFunc("POST /v1/projects/{project}/sandboxes", s.createSandbox)
+	mux.HandleFunc("POST /v1/projects/{project}/sandboxes", func(w http.ResponseWriter, r *http.Request) {
+		s.createSandbox(w, r, origin)
+	})
 	mux.HandleFunc("POST /v1/projects/{project}/sandboxes/{sandbox}/start", s.startSandbox)
 	mux.HandleFunc("POST /v1/projects/{project}/sandboxes/{sandbox}/stop", s.stopSandbox)
 	mux.HandleFunc("DELETE /v1/projects/{project}/sandboxes/{sandbox}", s.deleteSandbox)
@@ -166,13 +199,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, errUnavailable):
+	case errors.Is(err, errUnavailable), errors.Is(err, sandbox.ErrNoControlRooms):
 		status = http.StatusNotImplemented
 	case errors.Is(err, sandbox.ErrInvalid):
 		status = http.StatusBadRequest
+	case errors.Is(err, sandbox.ErrCeiling):
+		status = http.StatusForbidden
 	case errors.Is(err, db.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, db.ErrConflict), errors.Is(err, sandbox.ErrState), errors.Is(err, broker.ErrConflict):
+	case errors.Is(err, db.ErrConflict), errors.Is(err, sandbox.ErrState), errors.Is(err, broker.ErrConflict),
+		errors.Is(err, sandbox.ErrNoImages):
 		status = http.StatusConflict
 	case errors.Is(err, sandbox.ErrFS):
 		status = http.StatusUnprocessableEntity
@@ -206,13 +242,16 @@ func toProject(p db.Project) Project {
 	return Project{
 		ID: p.ID, Slug: p.Slug, Name: p.Name, LinuxUser: p.LinuxUser, LinuxUID: p.LinuxUID,
 		ImageSource: p.ImageSource, Image: sandbox.ProjectImage(p), CPUMillis: p.CPUMillis, MemBytes: p.MemBytes, PidsLimit: p.PidsLimit,
-		RepoURL: p.RepoURL, BaseBranch: p.BaseBranch, AppPort: p.AppPort, CreatedAt: p.CreatedAt,
+		RepoURL: p.RepoURL, BaseBranch: p.BaseBranch, AppPort: p.AppPort, MaxSandboxes: p.MaxSandboxes,
+		CreatedAt: p.CreatedAt,
 	}
 }
 
 func (s *Server) toSandbox(p db.Project, sb db.Sandbox) Sandbox {
+	cpu, mem, pids := sandbox.Limits(p, sb)
 	return Sandbox{ID: sb.ID, Project: p.Slug, Slug: sb.Slug, Status: sb.Status,
-		Pod: sb.PodName, Branch: sb.Branch, PreviewURL: s.Manager.Host.PreviewURL(p, sb), CreatedAt: sb.CreatedAt}
+		Pod: sb.PodName, Branch: sb.Branch, PreviewURL: s.Manager.Host.PreviewURL(p, sb),
+		Origin: sb.Origin, CPUMillis: cpu, MemBytes: mem, PidsLimit: pids, CreatedAt: sb.CreatedAt}
 }
 
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
@@ -298,14 +337,14 @@ func (s *Server) listSandboxes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request, origin string) {
 	var req CreateSandboxRequest
 	if err := decodeBody(r, maxRequestBody, &req); err != nil {
 		s.writeError(w, r, err)
 		return
 	}
 	project := r.PathValue("project")
-	sb, err := s.Manager.CreateSandbox(r.Context(), project, req.Slug)
+	sb, err := s.Manager.CreateSandboxSpec(r.Context(), project, sandbox.SandboxSpec{Slug: req.Slug, Origin: origin})
 	if err != nil {
 		s.writeError(w, r, err)
 		return

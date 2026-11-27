@@ -454,6 +454,10 @@ type ExecConfig struct {
 	Cmd          []string `json:"Cmd"`
 	Env          []string `json:"Env,omitempty"`
 	WorkingDir   string   `json:"WorkingDir,omitempty"`
+	// User is "uid:gid"; empty means the container's user.
+	User string `json:"User,omitempty"`
+	// Privileged is always false in wsm; it is sent explicitly.
+	Privileged bool `json:"Privileged"`
 }
 
 // ExecCreate sets up an exec session in a running container.

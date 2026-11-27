@@ -59,6 +59,14 @@ func testBox(t *testing.T) *secret.Box {
 
 func newTestAPI(t *testing.T) (*Client, string) {
 	t.Helper()
+	c, url, _ := newTestAPIWith(t, nil)
+	return c, url
+}
+
+// newTestAPIWith is newTestAPI with a hook that changes the server before
+// it serves; it also returns the server.
+func newTestAPIWith(t *testing.T, configure func(*Server)) (*Client, string, *Server) {
+	t.Helper()
 	sqlDB, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "wsm.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +84,9 @@ func newTestAPI(t *testing.T) (*Client, string) {
 		UserName: func(uid int) string { return fmt.Sprintf("wsm-p-%d", uid) },
 		Logf:     t.Logf,
 	}
+	if configure != nil {
+		configure(s)
+	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	addr := strings.TrimPrefix(srv.URL, "http://")
@@ -83,7 +94,7 @@ func newTestAPI(t *testing.T) (*Client, string) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", addr)
 	})
-	return c, srv.URL
+	return c, srv.URL, s
 }
 
 func TestProjectAndSandboxRoutes(t *testing.T) {

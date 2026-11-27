@@ -5,9 +5,11 @@
 // response. The client half-closes its side after the request. Requests are
 // typed: there are no fields for paths, names, images or commands, only a
 // request type and the fields that type needs: a project UID from the fixed
-// range, a service from the block catalog, a tag, a service port and a root
-// password, each validated. The server derives everything else (user name,
-// home, image, unit text) from them.
+// range, a control-room UID from its own range, a service from the block
+// catalog, a tag, a service port, a root password, and for a control room
+// two image IDs, its secrets and its egress allowlist, each validated. The
+// server derives everything else (user name, home, image, unit text, the
+// tenant socket directory) from them.
 package helper
 
 import (
@@ -16,10 +18,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"reflect"
 	"strings"
 
 	"github.com/JCombee/wsm/internal/blocks"
+	"github.com/JCombee/wsm/internal/controlroom"
+	"github.com/JCombee/wsm/internal/cruid"
 	"github.com/JCombee/wsm/internal/netpolicy"
 	"github.com/JCombee/wsm/internal/projectuid"
 )
@@ -42,6 +47,16 @@ const (
 	TypeEnsureServiceInstance = "ensure_service_instance"
 	TypeAllowService          = "allow_service"
 	TypeRevokeService         = "revoke_service"
+
+	// Control-room users (ADR 0020).
+	TypeCreateControlRoomUser = "create_control_room_user"
+	TypeDeleteControlRoomUser = "delete_control_room_user"
+
+	// Control-room pods (ADR 0023-0025).
+	TypeEnsureControlRoomPod = "ensure_control_room_pod"
+	TypeStartControlRoom     = "start_control_room"
+	TypeStopControlRoom      = "stop_control_room"
+	TypeSetControlRoomEgress = "set_control_room_egress"
 )
 
 // The account shared service instances run under (ADR 0013). Its name and
@@ -57,14 +72,28 @@ const PasswordLen = 43
 
 // Request is a typed request to wsm-helper.
 type Request struct {
-	Type    string `json:"type"`
-	UID     *int   `json:"uid,omitempty"`
+	Type string `json:"type"`
+	UID  *int   `json:"uid,omitempty"`
+	// CRUID is a control-room UID (internal/cruid).
+	CRUID   *int   `json:"cr_uid,omitempty"`
 	Service string `json:"service,omitempty"`
 	Tag     string `json:"tag,omitempty"`
 	Port    *int   `json:"port,omitempty"`
 	// Password is the root password of a service instance. It is never
 	// logged and never part of an error message.
 	Password string `json:"password,omitempty"`
+	// Image and S3Image are the approved images of a control room's pod,
+	// as full image IDs (ADR 0023).
+	Image   string `json:"image,omitempty"`
+	S3Image string `json:"s3_image,omitempty"`
+	// Secrets are a control room's own secrets (ADR 0024). They are never
+	// logged and never part of an error message.
+	Secrets *controlroom.Secrets `json:"secrets,omitempty"`
+	// Egress is a control room's allowlist as CIDR:PORT strings, and DNS
+	// says whether it may use the host resolvers (ADR 0025). Egress is a
+	// pointer so that an empty allowlist still travels as [].
+	Egress *[]string `json:"egress,omitempty"`
+	DNS    *bool     `json:"dns,omitempty"`
 }
 
 // Response is the answer to one request.
@@ -87,14 +116,29 @@ var ErrNotFound = errors.New("not found")
 // ever derived from the UID, never taken from input.
 func UserName(uid int) string { return fmt.Sprintf("wsm-p-%d", uid) }
 
+// ControlRoomUserName returns the Linux user name for a control-room UID,
+// derived from the UID only.
+func ControlRoomUserName(uid int) string { return fmt.Sprintf("wsm-cr-%d", uid) }
+
 // Field names of a request besides "type".
 const (
 	fieldUID      = "uid"
+	fieldCRUID    = "cr_uid"
 	fieldService  = "service"
 	fieldTag      = "tag"
 	fieldPort     = "port"
 	fieldPassword = "password"
+	fieldImage    = "image"
+	fieldS3Image  = "s3_image"
+	fieldSecrets  = "secrets"
+	fieldEgress   = "egress"
+	fieldDNS      = "dns"
 )
+
+// allFields lists every field besides "type", in the order Validate checks
+// them.
+var allFields = []string{fieldUID, fieldCRUID, fieldService, fieldTag, fieldPort, fieldPassword,
+	fieldImage, fieldS3Image, fieldSecrets, fieldEgress, fieldDNS}
 
 // typeFields lists for each request type exactly the fields it takes. Every
 // one of them is required, and every other field is an error.
@@ -107,16 +151,28 @@ var typeFields = map[string][]string{
 	TypeEnsureServiceInstance: {fieldService, fieldTag, fieldPort, fieldPassword},
 	TypeAllowService:          {fieldUID, fieldPort},
 	TypeRevokeService:         {fieldUID, fieldPort},
+	TypeCreateControlRoomUser: {fieldUID, fieldCRUID},
+	TypeDeleteControlRoomUser: {fieldUID, fieldCRUID},
+	TypeEnsureControlRoomPod:  {fieldUID, fieldCRUID, fieldImage, fieldS3Image, fieldSecrets},
+	TypeStartControlRoom:      {fieldCRUID},
+	TypeStopControlRoom:       {fieldCRUID},
+	TypeSetControlRoomEgress:  {fieldCRUID, fieldEgress, fieldDNS},
 }
 
 // present returns the fields of r that are set.
 func (r Request) present() map[string]bool {
 	return map[string]bool{
 		fieldUID:      r.UID != nil,
+		fieldCRUID:    r.CRUID != nil,
 		fieldService:  r.Service != "",
 		fieldTag:      r.Tag != "",
 		fieldPort:     r.Port != nil,
 		fieldPassword: r.Password != "",
+		fieldImage:    r.Image != "",
+		fieldS3Image:  r.S3Image != "",
+		fieldSecrets:  r.Secrets != nil,
+		fieldEgress:   r.Egress != nil,
+		fieldDNS:      r.DNS != nil,
 	}
 }
 
@@ -131,8 +187,9 @@ func (r Request) Validate() error {
 	for _, f := range fields {
 		want[f] = true
 	}
-	for _, f := range []string{fieldUID, fieldService, fieldTag, fieldPort, fieldPassword} {
-		has := r.present()[f]
+	present := r.present()
+	for _, f := range allFields {
+		has := present[f]
 		switch {
 		case want[f] && !has:
 			return fmt.Errorf("%s: %s is required", r.Type, f)
@@ -142,6 +199,9 @@ func (r Request) Validate() error {
 	}
 	if r.UID != nil && !projectuid.Valid(*r.UID) {
 		return fmt.Errorf("%s: uid %d is outside %d-%d", r.Type, *r.UID, projectuid.Min, projectuid.Max)
+	}
+	if r.CRUID != nil && !cruid.Valid(*r.CRUID) {
+		return fmt.Errorf("%s: cr_uid %d is outside %d-%d", r.Type, *r.CRUID, cruid.Min, cruid.Max)
 	}
 	var blk blocks.Block
 	if r.Service != "" {
@@ -167,7 +227,44 @@ func (r Request) Validate() error {
 		// The value itself never goes into the message.
 		return fmt.Errorf("%s: password must be %d characters from [A-Za-z0-9_-]", r.Type, PasswordLen)
 	}
+	if r.Image != "" && !controlroom.ValidImageID(r.Image) {
+		return fmt.Errorf("%s: image must be a full image ID", r.Type)
+	}
+	if r.S3Image != "" && !controlroom.ValidImageID(r.S3Image) {
+		return fmt.Errorf("%s: s3_image must be a full image ID", r.Type)
+	}
+	if r.Secrets != nil {
+		// Validate names the secret, never its value.
+		if err := r.Secrets.Validate(); err != nil {
+			return fmt.Errorf("%s: %w", r.Type, err)
+		}
+	}
+	if r.Egress != nil {
+		if _, err := r.EgressRules(); err != nil {
+			return fmt.Errorf("%s: %w", r.Type, err)
+		}
+	}
 	return nil
+}
+
+// EgressRules parses Egress and checks the allowlist as far as it can
+// without knowing wsm0; the helper checks that part when it applies it.
+func (r Request) EgressRules() ([]netpolicy.EgressRule, error) {
+	if r.Egress == nil {
+		return nil, nil
+	}
+	rules := make([]netpolicy.EgressRule, 0, len(*r.Egress))
+	for _, s := range *r.Egress {
+		rule, err := netpolicy.ParseEgressRule(s)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, rule)
+	}
+	if err := netpolicy.ValidateEgress(rules, netip.Addr{}); err != nil {
+		return nil, err
+	}
+	return rules, nil
 }
 
 // ValidPassword reports whether p has the form of a service root password:

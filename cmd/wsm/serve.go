@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/JCombee/wsm/internal/api"
@@ -27,6 +28,7 @@ import (
 	"github.com/JCombee/wsm/internal/sandbox"
 	"github.com/JCombee/wsm/internal/sdsocket"
 	"github.com/JCombee/wsm/internal/secret"
+	"github.com/JCombee/wsm/internal/tenant"
 	"github.com/JCombee/wsm/web"
 )
 
@@ -53,6 +55,18 @@ func runServe(e env) error {
 	}
 	logger := log.New(e.stderr, "", 0)
 	ctx := e.ctx
+
+	// Socket activation and the fd store (ADR 0021): systemd passes the
+	// API socket of wsm.socket and the tenant sockets it kept for us.
+	passed, err := sdsocket.FromEnv()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if left := passed.Close(); len(left) > 0 {
+			logger.Printf("closed unused passed descriptors: %s", strings.Join(left, ", "))
+		}
+	}()
 
 	sqlDB, err := db.Open(ctx, *dbPath)
 	if err != nil {
@@ -114,6 +128,8 @@ func runServe(e env) error {
 	}
 	mgr.Grants = brk
 	brk.Pods = mgr
+	mgr.ControlRoomUsers = hc
+	mgr.ControlRoomPods = hc
 	// ApplyBaseRules emptied svc_allow4: put the elements of the existing
 	// grants back before the API and the MCP open. Failures are logged and
 	// not fatal; access then stays closed (ADR 0014).
@@ -127,8 +143,37 @@ func runServe(e env) error {
 	go brk.EnsureAll(ctx)
 
 	auditLog := audit.New(sqlDB)
+
+	// The tenant API: one socket per control room (ADR 0020). The sockets
+	// systemd kept are reused, so a control room's bind mount survives a
+	// restart of wsm; without systemd they are created anew.
+	tenantSrv := &tenant.Server{Backend: tenant.ManagerBackend{M: mgr}, Audit: auditLog, Logf: logger.Printf}
+	if fds := sdsocket.NewFDStore(); fds != nil {
+		tenantSrv.FDStore = fds
+	} else {
+		logger.Printf("tenant: no NOTIFY_SOCKET; tenant sockets will not survive a restart")
+	}
+	tenantSrv.Adopt(passed.TakePrefix("tenant-"))
+	mgr.Tenants = tenantSrv
+	if host.HelperDir == "" {
+		logger.Printf("tenant: sandboxes have no wsm-fs; tenant execs will fail")
+	}
+	openTenants(ctx, store, tenantSrv, logger)
+	tenantSrv.Discard()
+	// Loading the base rules removed every control room's egress. Apply it
+	// again and start the pods the owner enabled, now that their tenant
+	// sockets are open; in the background, as for the services. Until then
+	// a control room stays closed (ADR 0023, 0025).
+	go func() {
+		if n, err := mgr.RestoreControlRooms(ctx); err != nil {
+			logger.Printf("restore control rooms: %v", err)
+		} else if n > 0 {
+			logger.Printf("restore control rooms: %d failed", n)
+		}
+	}()
+
 	apiServer := &api.Server{Manager: mgr, Broker: brk, UserName: helper.UserName, Audit: auditLog,
-		Logf: logger.Printf}
+		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Logf: logger.Printf}
 	var authSvc *auth.Service
 	if *dashHost != "" {
 		authSvc, err = auth.New(store, auth.Config{DashboardHost: *dashHost, PreviewDomain: *previewDomain}, logger.Printf)
@@ -153,7 +198,7 @@ func runServe(e env) error {
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)
 	}
-	ln, err := sdsocket.Listen(*socket, 0o660)
+	ln, err := passed.Listen("wsm.socket", *socket, 0o660)
 	if err != nil {
 		mcpLn.Close()
 		return err
@@ -165,7 +210,7 @@ func runServe(e env) error {
 	logger.Printf("wsm %s serving the api on %s and mcp on %s", version, ln.Addr(), mcpLn.Addr())
 	if authSvc != nil {
 		dashSrv := &http.Server{
-			Handler:           dashboard.Handler(authSvc, apiHandler, web.Dist(), *dashHost),
+			Handler:           dashboard.Handler(authSvc, apiServer.DashboardHandler(), web.Dist(), *dashHost),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 			MaxHeaderBytes:    64 << 10,
@@ -200,6 +245,10 @@ func runServe(e env) error {
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	// The tenant sockets stay: systemd keeps them for the next start.
+	if err := tenantSrv.Shutdown(shutdownCtx); err != nil {
+		logger.Printf("tenant: shutdown: %v", err)
+	}
 	var shutdownErr error
 	for _, srv := range servers {
 		if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) && shutdownErr == nil {
@@ -214,6 +263,26 @@ func runServe(e env) error {
 	}
 	logger.Printf("wsm stopped")
 	return nil
+}
+
+// openTenants opens the tenant socket of every control room. A socket that
+// cannot be opened is logged; its control room stays without one until the
+// next start.
+func openTenants(ctx context.Context, store *db.Store, srv *tenant.Server, logger *log.Logger) {
+	crs, err := store.ControlRooms(ctx)
+	if err != nil {
+		logger.Printf("tenant: list control rooms: %v", err)
+		return
+	}
+	for _, cr := range crs {
+		p, err := store.ProjectByID(ctx, cr.ProjectID)
+		if err == nil {
+			err = srv.Open(ctx, p, cr)
+		}
+		if err != nil {
+			logger.Printf("tenant: control room of project %s: %v", cr.ProjectID, err)
+		}
+	}
 }
 
 // serveTCP serves srv on a loopback TCP address. Only loopback is allowed:

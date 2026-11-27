@@ -8,6 +8,9 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/JCombee/wsm/internal/controlroom"
+	"github.com/JCombee/wsm/internal/netpolicy"
 )
 
 // Client sends requests to wsm-helper.
@@ -123,4 +126,43 @@ func (c *Client) AllowService(ctx context.Context, uid, port int) error {
 // RevokeService asks the helper to take that grant away again.
 func (c *Client) RevokeService(ctx context.Context, uid, port int) error {
 	return c.Do(ctx, Request{Type: TypeRevokeService, UID: &uid, Port: &port})
+}
+
+// CreateControlRoomUser asks the helper to create the control-room user
+// crUID for the project of projectUID, with its tenant socket directory.
+func (c *Client) CreateControlRoomUser(ctx context.Context, crUID, projectUID int) error {
+	return c.Do(ctx, Request{Type: TypeCreateControlRoomUser, UID: &projectUID, CRUID: &crUID})
+}
+
+// DeleteControlRoomUser asks the helper to remove the control-room user
+// crUID and its files, including the tenant socket directory.
+func (c *Client) DeleteControlRoomUser(ctx context.Context, crUID, projectUID int) error {
+	return c.Do(ctx, Request{Type: TypeDeleteControlRoomUser, UID: &projectUID, CRUID: &crUID})
+}
+
+// EnsureControlRoomPod writes the Podman secrets and the Quadlet units of
+// a control room's pod (ADR 0023, 0024).
+func (c *Client) EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error {
+	return c.Do(ctx, Request{Type: TypeEnsureControlRoomPod, UID: &projectUID, CRUID: &crUID,
+		Image: image, S3Image: s3Image, Secrets: &secrets})
+}
+
+// StartControlRoom starts a control room's pod.
+func (c *Client) StartControlRoom(ctx context.Context, crUID int) error {
+	return c.Do(ctx, Request{Type: TypeStartControlRoom, CRUID: &crUID})
+}
+
+// StopControlRoom stops a control room's pod.
+func (c *Client) StopControlRoom(ctx context.Context, crUID int) error {
+	return c.Do(ctx, Request{Type: TypeStopControlRoom, CRUID: &crUID})
+}
+
+// SetControlRoomEgress replaces a control room's egress allowlist and DNS
+// switch (ADR 0025).
+func (c *Client) SetControlRoomEgress(ctx context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error {
+	egress := make([]string, 0, len(rules))
+	for _, r := range rules {
+		egress = append(egress, r.Spec())
+	}
+	return c.Do(ctx, Request{Type: TypeSetControlRoomEgress, CRUID: &crUID, Egress: &egress, DNS: &dns})
 }

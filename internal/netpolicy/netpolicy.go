@@ -1,9 +1,9 @@
 // Package netpolicy computes the nftables ruleset that limits what sandboxes
-// can reach (plan section 3.3, ADR 0001).
+// and control rooms can reach (plan section 3.3, ADR 0001, ADR 0025).
 //
-// Rootless pods use pasta, so a sandbox's outbound traffic leaves the host
-// from sockets owned by the project user, and "meta skuid" matches it. The
-// base table "inet wsm" filters the whole project UID range:
+// Rootless pods use pasta, so a pod's outbound traffic leaves the host from
+// sockets owned by its user, and "meta skuid" matches it. The base table
+// "inet wsm" filters the whole project UID range:
 //
 //  1. accept the host resolvers and the MCP server on wsm0;
 //  2. accept uid . address . port elements in svc_allow4 (filled per grant
@@ -11,6 +11,15 @@
 //  3. reject loopback, private ranges, link-local and metadata (wsm0 on
 //     other ports included), and every other address of the host itself;
 //  4. leave everything else open.
+//
+// The control-room UID range goes to its own chain, which is closed by
+// default (ADR 0025):
+//
+//  1. accept the host resolvers for the UIDs in cr_dns;
+//  2. reject loopback, wsm0, link-local and every address of the host;
+//  3. jump to the control room's own chain (cr_<uid>, through the verdict
+//     map cr_chains), which accepts its egress allowlist;
+//  4. reject everything else.
 //
 // Every reject rule has a named counter, so a test can tell "blocked by this
 // rule" from "nothing listening".
@@ -25,6 +34,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/JCombee/wsm/internal/cruid"
 	"github.com/JCombee/wsm/internal/projectuid"
 )
 
@@ -50,10 +60,12 @@ func ValidServicePort(port int) bool { return port >= ServicePortMin && port <= 
 
 // Config is the input for the base ruleset.
 type Config struct {
-	UIDMin, UIDMax int
-	WSM0Addr       netip.Addr // IPv4 address of the wsm0 dummy interface
-	MCPPort        uint16
-	Resolvers      []netip.Addr // host DNS resolvers, IPv4 and IPv6
+	UIDMin, UIDMax int // project users
+	// CRUIDMin and CRUIDMax are the control-room users (ADR 0025).
+	CRUIDMin, CRUIDMax int
+	WSM0Addr           netip.Addr // IPv4 address of the wsm0 dummy interface
+	MCPPort            uint16
+	Resolvers          []netip.Addr // host DNS resolvers, IPv4 and IPv6
 }
 
 // DefaultConfig returns the plan's defaults with the given resolvers.
@@ -61,15 +73,26 @@ func DefaultConfig(resolvers []netip.Addr) Config {
 	return Config{
 		UIDMin:    projectuid.Min,
 		UIDMax:    projectuid.Max,
+		CRUIDMin:  cruid.Min,
+		CRUIDMax:  cruid.Max,
 		WSM0Addr:  netip.MustParseAddr(DefaultWSM0Addr),
 		MCPPort:   DefaultMCPPort,
 		Resolvers: resolvers,
 	}
 }
 
+func validRange(lo, hi int) bool { return lo >= 1000 && hi >= lo && hi <= 1<<31-1 }
+
 func (c Config) validate() error {
-	if c.UIDMin < 1000 || c.UIDMax < c.UIDMin || c.UIDMax > 1<<31-1 {
+	if !validRange(c.UIDMin, c.UIDMax) {
 		return fmt.Errorf("invalid uid range %d-%d", c.UIDMin, c.UIDMax)
+	}
+	if !validRange(c.CRUIDMin, c.CRUIDMax) {
+		return fmt.Errorf("invalid control-room uid range %d-%d", c.CRUIDMin, c.CRUIDMax)
+	}
+	if c.CRUIDMin <= c.UIDMax && c.UIDMin <= c.CRUIDMax {
+		return fmt.Errorf("control-room uid range %d-%d overlaps the project range %d-%d",
+			c.CRUIDMin, c.CRUIDMax, c.UIDMin, c.UIDMax)
 	}
 	if !c.WSM0Addr.Is4() {
 		return fmt.Errorf("wsm0 address %v is not IPv4", c.WSM0Addr)
@@ -114,7 +137,9 @@ func Base(c Config) (string, error) {
 	w("")
 	w("table %s {", Table)
 	for _, name := range []string{"dns_allowed", "mcp_allowed", "svc_allowed", "loopback_blocked",
-		"wsm0_blocked", "lan_blocked", "linklocal_blocked", "host_blocked"} {
+		"wsm0_blocked", "lan_blocked", "linklocal_blocked", "host_blocked",
+		"cr_dns_allowed", "cr_allowed", "cr_loopback_blocked", "cr_wsm0_blocked",
+		"cr_linklocal_blocked", "cr_host_blocked", "cr_blocked"} {
 		w("\tcounter %s {}", name)
 	}
 	w("")
@@ -137,9 +162,20 @@ func Base(c Config) (string, error) {
 	w("\t\ttypeof meta skuid . ip daddr . tcp dport")
 	w("\t}")
 	w("")
+	w("\t# Control rooms that may use the host resolvers (ADR 0025).")
+	w("\tset %s {", CRDNSSet)
+	w("\t\ttype uid")
+	w("\t}")
+	w("")
+	w("\t# uid : jump cr_<uid>, one element per control room with egress rules.")
+	w("\tmap %s {", CRChainMap)
+	w("\t\ttype uid : verdict")
+	w("\t}")
+	w("")
 	w("\tchain output {")
 	w("\t\ttype filter hook output priority filter; policy accept;")
 	w("")
+	w("\t\tmeta skuid %d-%d jump controlroom", c.CRUIDMin, c.CRUIDMax)
 	w("\t\tmeta skuid != %d-%d accept", c.UIDMin, c.UIDMax)
 	w("")
 	w("\t\t# Replies on connections someone else opened, e.g. the manager")
@@ -169,6 +205,33 @@ func Base(c Config) (string, error) {
 	w("\t\tfib daddr type local counter name host_blocked reject")
 	w("")
 	w("\t\t# 4. Everything else (internet) stays open: policy accept.")
+	w("\t}")
+	w("")
+	w("\t# Control rooms: closed unless their allowlist opens it (ADR 0025).")
+	w("\tchain controlroom {")
+	w("\t\t# Replies, e.g. on the board port that pasta publishes on 127.0.0.1.")
+	w("\t\tct state established,related accept")
+	w("")
+	w("\t\t# 1. The host resolvers, only for control rooms in cr_dns. A")
+	w("\t\t# resolver can be on loopback, so this comes before rule 2.")
+	w("\t\tmeta skuid @%s ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 counter name cr_dns_allowed accept", CRDNSSet)
+	w("\t\tmeta skuid @%s ip6 daddr @dns6 meta l4proto { tcp, udp } th dport 53 counter name cr_dns_allowed accept", CRDNSSet)
+	w("")
+	w("\t\t# 2. Never: the host, wsm0, loopback and link-local, whatever the")
+	w("\t\t# allowlist says. A control room reaches wsm only through its")
+	w("\t\t# tenant socket, and sandboxes not at all (plan-paperclip 6.2).")
+	w("\t\tip daddr 127.0.0.0/8 counter name cr_loopback_blocked reject")
+	w("\t\tip6 daddr ::1 counter name cr_loopback_blocked reject")
+	w("\t\tip daddr %s counter name cr_wsm0_blocked reject", c.WSM0Addr)
+	w("\t\tip daddr 169.254.0.0/16 counter name cr_linklocal_blocked reject")
+	w("\t\tip6 daddr fe80::/10 counter name cr_linklocal_blocked reject")
+	w("\t\tfib daddr type local counter name cr_host_blocked reject")
+	w("")
+	w("\t\t# 3. The control room's own allowlist.")
+	w("\t\tmeta skuid vmap @%s", CRChainMap)
+	w("")
+	w("\t\t# 4. Everything else.")
+	w("\t\tcounter name cr_blocked reject")
 	w("\t}")
 	w("}")
 	return b.String(), nil

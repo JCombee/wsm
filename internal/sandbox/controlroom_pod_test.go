@@ -1,0 +1,236 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/JCombee/wsm/internal/controlroom"
+	"github.com/JCombee/wsm/internal/cruid"
+	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/netpolicy"
+)
+
+type fakePods struct {
+	mu         sync.Mutex
+	calls      []string
+	secrets    controlroom.Secrets
+	failEgress bool
+}
+
+func (f *fakePods) record(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, s)
+}
+
+func (f *fakePods) take() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.calls
+	f.calls = nil
+	return out
+}
+
+func (f *fakePods) EnsureControlRoomPod(_ context.Context, crUID, projectUID int, image, s3Image string, s controlroom.Secrets) error {
+	f.mu.Lock()
+	f.secrets = s
+	f.mu.Unlock()
+	f.record(fmt.Sprintf("ensure %d %d %.4s %.4s", crUID, projectUID, image, s3Image))
+	return nil
+}
+
+func (f *fakePods) StartControlRoom(_ context.Context, crUID int) error {
+	f.record(fmt.Sprintf("start %d", crUID))
+	return nil
+}
+
+func (f *fakePods) StopControlRoom(_ context.Context, crUID int) error {
+	f.record(fmt.Sprintf("stop %d", crUID))
+	return nil
+}
+
+func (f *fakePods) SetControlRoomEgress(_ context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error {
+	var specs []string
+	for _, r := range rules {
+		specs = append(specs, r.Spec())
+	}
+	f.record(fmt.Sprintf("egress %d [%s] %t", crUID, strings.Join(specs, " "), dns))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failEgress {
+		return errors.New("nft failed")
+	}
+	return nil
+}
+
+func rules(t *testing.T, specs ...string) []netpolicy.EgressRule {
+	t.Helper()
+	var out []netpolicy.EgressRule
+	for _, s := range specs {
+		r, err := netpolicy.ParseEgressRule(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestControlRoomPod(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := newManager(t)
+	pods := &fakePods{}
+	m.ControlRoomUsers, m.Tenants, m.ControlRoomPods = &fakeCRUsers{}, &fakeTenants{}, pods
+	p := newProjectFor(t, m)
+	uid := cruid.Min
+	if _, err := m.CreateControlRoom(ctx, "app", crName); err != nil {
+		t.Fatal(err)
+	}
+	// A new control room starts closed.
+	if got, want := pods.take(), []string{fmt.Sprintf("egress %d [] false", uid)}; !slices.Equal(got, want) {
+		t.Errorf("calls after create = %q, want %q", got, want)
+	}
+
+	// Egress: wsm0 and loopback are refused before anything is stored.
+	for _, bad := range [][]netpolicy.EgressRule{
+		{{CIDR: netip.MustParsePrefix(netpolicy.DefaultWSM0Addr + "/32"), Port: 7443}},
+		rules(t, "127.0.0.1:80"),
+	} {
+		if err := m.SetControlRoomEgress(ctx, "app", bad, false); !errors.Is(err, ErrInvalid) {
+			t.Errorf("egress %v: err = %v, want ErrInvalid", bad, err)
+		}
+	}
+	if err := m.SetControlRoomEgress(ctx, "app", rules(t, "198.51.100.7:443", "192.0.2.0/24:443"), true); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pods.take(), []string{fmt.Sprintf("egress %d [192.0.2.0/24:443 198.51.100.7/32:443] true", uid)}; !slices.Equal(got, want) {
+		t.Errorf("egress calls = %q, want %q (sorted, from the store)", got, want)
+	}
+	if err := m.SetControlRoomEgress(ctx, "nope", nil, false); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("egress of a missing project: err = %v", err)
+	}
+
+	// The pod needs approved images.
+	if err := m.StartControlRoom(ctx, "app"); !errors.Is(err, ErrNoImages) {
+		t.Errorf("start without images: err = %v, want ErrNoImages", err)
+	}
+	img, s3img := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	if err := m.SetControlRoomImages(ctx, "app", "localhost/cr:1", s3img); !errors.Is(err, ErrInvalid) {
+		t.Errorf("image by name: err = %v, want ErrInvalid", err)
+	}
+	if err := m.SetControlRoomImages(ctx, "app", img, s3img); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		fmt.Sprintf("egress %d [192.0.2.0/24:443 198.51.100.7/32:443] true", uid),
+		fmt.Sprintf("ensure %d %d aaaa bbbb", uid, p.LinuxUID),
+		fmt.Sprintf("start %d", uid),
+	}
+	if got := pods.take(); !slices.Equal(got, want) {
+		t.Errorf("start calls = %q, want %q", got, want)
+	}
+	s, ok, err := m.ControlRoomSecrets(ctx, p.ID)
+	if err != nil || !ok || pods.secrets != s {
+		t.Errorf("the pod got other secrets than the control room's (ok %v, err %v)", ok, err)
+	}
+	if _, cr, _ := m.ControlRoom(ctx, "app"); !cr.PodEnabled {
+		t.Error("pod not enabled after start")
+	}
+
+	// A restart of wsm applies the egress again and starts the pod.
+	if n, err := m.RestoreControlRooms(ctx); err != nil || n != 0 {
+		t.Fatalf("restore: %d failed, %v", n, err)
+	}
+	if got := pods.take(); !slices.Equal(got, want) {
+		t.Errorf("restore calls = %q, want %q", got, want)
+	}
+
+	if err := m.StopControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pods.take(), []string{fmt.Sprintf("stop %d", uid)}; !slices.Equal(got, want) {
+		t.Errorf("stop calls = %q, want %q", got, want)
+	}
+	if _, cr, _ := m.ControlRoom(ctx, "app"); cr.PodEnabled {
+		t.Error("pod still enabled after stop")
+	}
+	// A stopped pod stays down after a restart; its egress comes back.
+	if n, err := m.RestoreControlRooms(ctx); err != nil || n != 0 {
+		t.Fatalf("restore: %d failed, %v", n, err)
+	}
+	if got := pods.take(); !slices.Equal(got, want[:1]) {
+		t.Errorf("restore of a stopped pod = %q, want only %q", got, want[:1])
+	}
+
+	// No pod starts without its egress.
+	pods.failEgress = true
+	if err := m.StartControlRoom(ctx, "app"); err == nil {
+		t.Fatal("start with failing egress: no error")
+	}
+	if got := pods.take(); len(got) != 1 || !strings.HasPrefix(got[0], "egress") {
+		t.Errorf("calls with failing egress = %q, want only the egress", got)
+	}
+	if n, _ := m.RestoreControlRooms(ctx); n != 1 {
+		t.Errorf("restore with failing egress: %d failed, want 1", n)
+	}
+}
+
+func TestControlRoomPodWithoutSecretsYet(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := newManager(t)
+	pods := &fakePods{}
+	m.ControlRoomUsers, m.Tenants, m.ControlRoomPods = &fakeCRUsers{}, &fakeTenants{}, pods
+	p := newProjectFor(t, m)
+	// A control room from before P2 has no secrets: the first start makes them.
+	box := m.Secrets
+	m.Secrets = nil
+	if _, err := m.CreateControlRoom(ctx, "app", crName); err != nil {
+		t.Fatal(err)
+	}
+	m.Secrets = box
+	if _, ok, _ := m.ControlRoomSecrets(ctx, p.ID); ok {
+		t.Fatal("secrets made without a key")
+	}
+	if err := m.SetControlRoomImages(ctx, "app", strings.Repeat("a", 64), strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	s, ok, err := m.ControlRoomSecrets(ctx, p.ID)
+	if err != nil || !ok || pods.secrets != s {
+		t.Errorf("first start: secrets ok %v, err %v, handed to the pod %v", ok, err, pods.secrets == s)
+	}
+}
+
+func TestControlRoomPodsNeedTheHelper(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := newManager(t)
+	m.ControlRoomUsers, m.Tenants = &fakeCRUsers{}, &fakeTenants{}
+	newProjectFor(t, m)
+	if _, err := m.CreateControlRoom(ctx, "app", crName); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartControlRoom(ctx, "app"); !errors.Is(err, ErrNoControlRooms) {
+		t.Errorf("start without the helper: err = %v, want ErrNoControlRooms", err)
+	}
+	if err := m.StopControlRoom(ctx, "app"); !errors.Is(err, ErrNoControlRooms) {
+		t.Errorf("stop without the helper: err = %v, want ErrNoControlRooms", err)
+	}
+	// The ceiling can still change; it is applied once there is a helper.
+	if err := m.SetControlRoomEgress(ctx, "app", rules(t, "192.0.2.0/24:443"), false); err != nil {
+		t.Errorf("egress without the helper: %v", err)
+	}
+	if n, err := m.RestoreControlRooms(ctx); n != 0 || err != nil {
+		t.Errorf("restore without the helper: %d, %v", n, err)
+	}
+}

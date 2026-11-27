@@ -12,6 +12,13 @@ table inet wsm {
 	counter lan_blocked {}
 	counter linklocal_blocked {}
 	counter host_blocked {}
+	counter cr_dns_allowed {}
+	counter cr_allowed {}
+	counter cr_loopback_blocked {}
+	counter cr_wsm0_blocked {}
+	counter cr_linklocal_blocked {}
+	counter cr_host_blocked {}
+	counter cr_blocked {}
 
 	set dns4 {
 		type ipv4_addr
@@ -28,9 +35,20 @@ table inet wsm {
 		typeof meta skuid . ip daddr . tcp dport
 	}
 
+	# Control rooms that may use the host resolvers (ADR 0025).
+	set cr_dns {
+		type uid
+	}
+
+	# uid : jump cr_<uid>, one element per control room with egress rules.
+	map cr_chains {
+		type uid : verdict
+	}
+
 	chain output {
 		type filter hook output priority filter; policy accept;
 
+		meta skuid 60600-61099 jump controlroom
 		meta skuid != 50000-59999 accept
 
 		# Replies on connections someone else opened, e.g. the manager
@@ -60,5 +78,32 @@ table inet wsm {
 		fib daddr type local counter name host_blocked reject
 
 		# 4. Everything else (internet) stays open: policy accept.
+	}
+
+	# Control rooms: closed unless their allowlist opens it (ADR 0025).
+	chain controlroom {
+		# Replies, e.g. on the board port that pasta publishes on 127.0.0.1.
+		ct state established,related accept
+
+		# 1. The host resolvers, only for control rooms in cr_dns. A
+		# resolver can be on loopback, so this comes before rule 2.
+		meta skuid @cr_dns ip daddr @dns4 meta l4proto { tcp, udp } th dport 53 counter name cr_dns_allowed accept
+		meta skuid @cr_dns ip6 daddr @dns6 meta l4proto { tcp, udp } th dport 53 counter name cr_dns_allowed accept
+
+		# 2. Never: the host, wsm0, loopback and link-local, whatever the
+		# allowlist says. A control room reaches wsm only through its
+		# tenant socket, and sandboxes not at all (plan-paperclip 6.2).
+		ip daddr 127.0.0.0/8 counter name cr_loopback_blocked reject
+		ip6 daddr ::1 counter name cr_loopback_blocked reject
+		ip daddr 10.255.0.1 counter name cr_wsm0_blocked reject
+		ip daddr 169.254.0.0/16 counter name cr_linklocal_blocked reject
+		ip6 daddr fe80::/10 counter name cr_linklocal_blocked reject
+		fib daddr type local counter name cr_host_blocked reject
+
+		# 3. The control room's own allowlist.
+		meta skuid vmap @cr_chains
+
+		# 4. Everything else.
+		counter name cr_blocked reject
 	}
 }
