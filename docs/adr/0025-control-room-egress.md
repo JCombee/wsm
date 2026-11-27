@@ -56,4 +56,4 @@ Accepted on 27 November 2026, as part of milestone P2a of the Paperclip plan, un
   - when the owner changes it (`PUT /v1/projects/{project}/controlroom/egress`, `wsm controlroom egress PROJECT [--dns] (CIDR:PORT... | --none)`): the database first, then nftables;
   - before every pod start;
   - again after every start of wsm, because loading the base rules removes the per-room chains. Until then a control room is closed.
-- **Still open for P2b:** the isolation tests that check the refusals from inside a control room (plan §13.5).
+- **Isolation tests** (plan §13.5): `TestControlRoomEgress` checks every refusal and the allowlist as the control room's user on the host; `TestControlRoomPod` checks the refusal from inside the pod. Both are written; they run on the VM in P2b.
