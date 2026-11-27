@@ -204,8 +204,14 @@ start_cr() {
 	# base URL mode: onboard ignores PAPERCLIP_PUBLIC_URL under --yes but not
 	# PAPERCLIP_AUTH_BASE_URL_MODE, and writes an invalid config with both.
 	local auth=(-e PAPERCLIP_DEPLOYMENT_MODE=authenticated -e PAPERCLIP_DEPLOYMENT_EXPOSURE=public
-		-e PAPERCLIP_BIND=lan -e HOST=0.0.0.0 -e PAPERCLIP_MANAGED_RUNTIME_PUBLIC_URL=http://127.0.0.1:3100
+		-e PAPERCLIP_BIND=lan -e HOST=0.0.0.0 -e "PAPERCLIP_MANAGED_RUNTIME_PUBLIC_URL=${S07_PUBLIC_URL:-http://127.0.0.1:3100}"
 		-e PAPERCLIP_AUTH_DISABLE_SIGN_UP=true)
+	# Spike 08 (S4) puts the board and the webhooks behind its front door:
+	# the board's origin is then the public URL, and chat webhooks get their
+	# own origin. Without these variables nothing changes.
+	if [[ -n ${S07_CHAT_WEBHOOK_URL:-} ]]; then
+		auth+=(-e "PAPERCLIP_CHAT_WEBHOOK_PUBLIC_URL=$S07_CHAT_WEBHOOK_URL")
+	fi
 	cr_secrets
 	cr pod rm -f -t 30 "$POD" >/dev/null 2>&1
 	cr rm -f -t 30 "$CTR" >/dev/null 2>&1
