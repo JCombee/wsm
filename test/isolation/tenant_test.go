@@ -100,13 +100,16 @@ type tenantReq struct {
 
 // tenantResp is what the probe saw.
 type tenantResp struct {
-	Status int              `json:"status"`
-	Body   string           `json:"body,omitempty"`
-	Stdout string           `json:"stdout,omitempty"`
-	Stderr string           `json:"stderr,omitempty"`
-	Exit   *tenant.ExitInfo `json:"exit,omitempty"`
-	Errors []string         `json:"errors,omitempty"`
-	Err    string           `json:"err,omitempty"`
+	Status int    `json:"status"`
+	Body   string `json:"body,omitempty"`
+	// Raw is a tar answer, and BodyErr how reading the answer failed.
+	Raw     []byte           `json:"raw,omitempty"`
+	BodyErr string           `json:"body_err,omitempty"`
+	Stdout  string           `json:"stdout,omitempty"`
+	Stderr  string           `json:"stderr,omitempty"`
+	Exit    *tenant.ExitInfo `json:"exit,omitempty"`
+	Errors  []string         `json:"errors,omitempty"`
+	Err     string           `json:"err,omitempty"`
 }
 
 const maxProbeOutput = 4 << 20
@@ -162,9 +165,16 @@ func doTenant(req tenantReq) tenantResp {
 	}
 	out := tenantResp{Status: hresp.StatusCode}
 	if hresp.StatusCode != http.StatusSwitchingProtocols {
-		data, _ := io.ReadAll(io.LimitReader(hresp.Body, maxProbeOutput))
+		data, err := io.ReadAll(io.LimitReader(hresp.Body, maxProbeOutput))
 		hresp.Body.Close()
-		out.Body = string(data)
+		if err != nil {
+			out.BodyErr = err.Error()
+		}
+		if hresp.Header.Get("Content-Type") == "application/x-tar" {
+			out.Raw = data
+		} else {
+			out.Body = string(data)
+		}
 		return out
 	}
 	var wmu sync.Mutex

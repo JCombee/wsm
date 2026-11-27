@@ -7,10 +7,15 @@
 //   ordinary HTTP error. After the 101 both sides speak frames: one type byte,
 //   a big-endian uint32 length and at most 1 MiB of payload. Dropping the
 //   connection cancels the command.
+// - Archive: POST /v1/tenant/sandboxes/{id}/archive with the spec as the JSON
+//   body. wsm runs tar in the sandbox, checks every member and writes the
+//   archive out again (ADR 0027). Its end marker comes only when all went
+//   well; a failure after the first bytes breaks the stream.
 // - Everything that comes back is untrusted: sizes are capped and JSON is
 //   checked before use (invariant 8).
 import http from "node:http";
 import type { Socket } from "node:net";
+import type { Readable } from "node:stream";
 import { SANDBOX_ID_RE } from "./lease.ts";
 
 export const TENANT_SOCKET = "/run/wsm/tenant.sock";
@@ -59,6 +64,16 @@ export interface TenantExecSpec {
   stdin: boolean;
   stdoutLimit?: number;
   stderrLimit?: number;
+}
+
+/** TenantArchiveSpec asks for a directory of a sandbox as a tar stream. */
+export interface TenantArchiveSpec {
+  path: string;
+  /** Tar patterns, or with excludeExact literal paths relative to path. */
+  exclude?: readonly string[];
+  excludeExact?: boolean;
+  followSymlinks?: boolean;
+  timeoutSeconds: number;
 }
 
 export interface ExitInfo {
@@ -387,6 +402,66 @@ export class TenantClient {
     if (r.status === 404) return false;
     if (r.status !== 204) throw TenantClient.fail("delete sandbox", r);
     return true;
+  }
+
+  /**
+   * openArchive returns wsm's checked archive of a sandbox directory as a
+   * stream. A refusal before the stream is a TenantError. The stream fails when
+   * wsm breaks it, or when it stays idle for idleMs; a reader must still
+   * require the end marker.
+   */
+  openArchive(id: string, spec: TenantArchiveSpec, idleMs: number): Promise<Readable> {
+    if (!SANDBOX_ID_RE.test(id)) return Promise.reject(new TenantError("invalid sandbox id", 0));
+    const body = Buffer.from(
+      JSON.stringify({
+        path: spec.path,
+        exclude: spec.exclude ?? [],
+        exclude_exact: spec.excludeExact ?? false,
+        follow_symlinks: spec.followSymlinks ?? false,
+        timeout_seconds: spec.timeoutSeconds,
+      }),
+    );
+    return new Promise((resolve, reject) => {
+      let answered = false;
+      const req = http.request({
+        socketPath: this.socketPath,
+        agent: false,
+        method: "POST",
+        path: `/v1/tenant/sandboxes/${id}/archive`,
+        host: "tenant",
+        headers: { "content-type": "application/json", "content-length": body.length },
+        timeout: idleMs,
+      });
+      req.on("response", (res) => {
+        answered = true;
+        if (res.statusCode === 200 && res.headers["content-type"] === "application/x-tar") {
+          resolve(res);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (c: Buffer) => {
+          size += c.length;
+          if (size <= MAX_RESPONSE) chunks.push(c);
+        });
+        res.on("end", () => {
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            // The status says enough.
+          }
+          reject(TenantClient.fail("archive", { status: res.statusCode ?? 0, body: parsed }));
+        });
+        res.on("error", reject);
+      });
+      // After the answer, an idle stream fails through the response.
+      req.on("timeout", () => req.destroy(new TenantError("tenant API archive timed out", 0)));
+      req.on("error", (e) => {
+        if (!answered) reject(e instanceof TenantError ? e : new TenantError(`tenant API: ${printable(e.message)}`, 0));
+      });
+      req.end(body);
+    });
   }
 
   /** openExec starts a command; the stream is ready once the server answered 101. */

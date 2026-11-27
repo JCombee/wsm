@@ -4,17 +4,19 @@
 //      then chmod and mv. A directory goes as a host `tar` stream into
 //      `tar -x --no-same-owner` in the sandbox. Paths travel as positional
 //      arguments, never inside the script text.
-// Out: the sandbox runs `tar -c --format=pax`; the plugin reads the stream with
-//      its own strict reader (tar.ts) and writes into a fresh staging
-//      directory next to the target, then swaps it in. No host `tar` reads
-//      sandbox output.
+// Out: a directory comes through wsm's archive route (ADR 0027): wsm runs tar
+//      in the sandbox, checks every member and writes the archive out
+//      again. The plugin still reads that stream with its own strict reader
+//      (tar.ts) into a fresh staging directory next to the target, then swaps
+//      it in. A file comes over `cat`. No host `tar` reads sandbox output.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants as FS, createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { PassThrough, type Readable } from "node:stream";
-import { ExecError, runExec, runStreaming, type ExecLog, type ExecResult, type ExecTarget } from "./exec.ts";
+import { CLIENT_GRACE_MS, ExecError, MAX_TIMEOUT_S, runExec, runStreaming, tenantClient, type ExecLog, type ExecResult, type ExecTarget } from "./exec.ts";
 import { checkLinkTarget, DEFAULT_TAR_LIMITS, readTar, TarError, type TarLimits, type TarSink, type TarStats } from "./tar.ts";
+import type { TenantClient } from "./tenant.ts";
 
 export const HOST_TAR = "/usr/bin/tar";
 
@@ -52,6 +54,8 @@ export interface SyncContext {
   timeoutMs: number;
   log: ExecLog;
   limits?: TarLimits;
+  /** The tenant client; the shared one when absent. */
+  client?: TenantClient;
 }
 
 export class SyncError extends Error {}
@@ -351,36 +355,51 @@ export async function syncIn(ctx: SyncContext, operations: SyncOperation[]): Pro
   return out;
 }
 
+/**
+ * exactExcludes turns literal root-relative paths into the clean relative
+ * paths wsm's archive route takes.
+ */
+export function exactExcludes(paths: readonly string[]): string[] {
+  return paths.map((p) => {
+    let e = path.posix.normalize(p);
+    while (e.startsWith("./")) e = e.slice(2);
+    e = e.replace(/\/+$/, "");
+    if (e === "" || e === "." || e === ".." || e.startsWith("../") || path.posix.isAbsolute(e)) {
+      throw new SyncError(`exclude ${JSON.stringify(p.slice(0, 100))} is not a path inside the source`);
+    }
+    return e;
+  });
+}
+
 async function syncOutDir(ctx: SyncContext, m: SyncMapping): Promise<{ files: number; bytes: number }> {
   const src = absPath(m.sourcePath, "sourcePath");
   const dst = absPath(m.targetPath, "targetPath");
-  const excludes = m.preserveSourceEntries
-    ? ["--anchored", "--no-wildcards", ...(m.exclude ?? []).map((e) => `--exclude=./${e}`)]
-    : ["._*", ...(m.exclude ?? [])].map((e) => `--exclude=${e}`);
-  const run = runStreaming(
-    { target: ctx.target, command: "tar", args: ["-c", "--format=pax", "-f", "-", "-C", src, ...excludes, ...(m.followSymlinks ? ["-h"] : []), "."], cwd: "/", timeoutMs: ctx.timeoutMs },
-    { log: ctx.log },
-  );
+  const exact = m.preserveSourceEntries === true;
+  const exclude = exact ? exactExcludes(m.exclude ?? []) : ["._*", ...(m.exclude ?? [])];
+  const client = ctx.client ?? tenantClient();
+  let archive: Readable;
+  try {
+    archive = await client.openArchive(
+      ctx.target.sandbox,
+      {
+        path: src,
+        exclude,
+        excludeExact: exact,
+        followSymlinks: m.followSymlinks === true,
+        timeoutSeconds: Math.min(MAX_TIMEOUT_S, Math.max(1, Math.ceil(ctx.timeoutMs / 1000))),
+      },
+      ctx.timeoutMs + CLIENT_GRACE_MS,
+    );
+  } catch (e) {
+    throw new SyncError(`sandbox archive failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
   let staged: { staging: string; stats: TarStats };
   try {
-    staged = await stageArchive(run.stdout as AsyncIterable<Buffer>, dst, ctx.limits ?? DEFAULT_TAR_LIMITS);
+    staged = await stageArchive(archive as AsyncIterable<Buffer>, dst, ctx.limits ?? DEFAULT_TAR_LIMITS);
   } catch (e) {
-    run.kill();
-    await run.done.catch(() => null);
-    throw e;
-  }
-  // The host target changes only after the sandbox tar exited cleanly.
-  const dropStaging = () => fs.rm(staged.staging, { recursive: true, force: true }).catch(() => {});
-  let r: ExecResult;
-  try {
-    r = await run.done;
-  } catch (e) {
-    await dropStaging();
-    throw e;
-  }
-  if (r.exitCode !== 0) {
-    await dropStaging();
-    throw new SyncError(`sandbox tar failed (exit ${r.exitCode}${r.timedOut ? ", timed out" : ""}): ${r.stderr.toString("utf8").slice(0, 300)}`);
+    archive.destroy();
+    if (e instanceof TarError || e instanceof SyncError) throw e;
+    throw new SyncError(`sandbox archive broke off: ${e instanceof Error ? e.message : String(e)}`);
   }
   await swapIn(staged.staging, dst);
   return { files: staged.stats.files, bytes: staged.stats.bytes };

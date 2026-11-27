@@ -34,6 +34,7 @@ const (
 	routeStart   = "start"
 	routeStop    = "stop"
 	routeExec    = "exec"
+	routeArchive = "archive"
 	routeUnknown = "unknown"
 )
 
@@ -121,6 +122,7 @@ type auditArgs struct {
 	Sandbox string         `json:"sandbox,omitempty"`
 	Create  *CreateRequest `json:"create,omitempty"`
 	Exec    *execAudit     `json:"exec,omitempty"`
+	Archive *archiveAudit  `json:"archive,omitempty"`
 }
 
 // reqCtx carries one request and makes sure its decision is audited
@@ -267,7 +269,7 @@ func parseRoute(method, path string) (route, id string, status int) {
 	case len(parts) == 3 && parts[0] == "sandboxes":
 		id = parts[1]
 		switch parts[2] {
-		case routeStart, routeStop, routeExec:
+		case routeStart, routeStop, routeExec, routeArchive:
 			return want(parts[2], http.MethodPost)
 		}
 	}
@@ -319,6 +321,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.action(rc, id, route)
 	case routeExec:
 		h.exec(rc, id)
+	case routeArchive:
+		h.archive(rc, id)
 	}
 }
 

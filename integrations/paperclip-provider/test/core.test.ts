@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { ConfigError, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, parseConfig } from "../src/config.ts";
 import { ExecError, toTenantSpec, type ExecSpec } from "../src/exec.ts";
 import { formatLeaseId, LeaseError, parseLeaseId } from "../src/lease.ts";
+import { exactExcludes, SyncError } from "../src/sync.ts";
 import { encodeFrame, FRAME, FrameDecoder, MAX_FRAME, parseExit, parseSandbox, TenantError } from "../src/tenant.ts";
 
 const target = { sandbox: "tabcdefghij" };
@@ -91,5 +92,12 @@ test("exit and sandbox answers are checked", () => {
   assert.deepEqual(parseSandbox({ id: "tabcdefghij", status: "running", created_at: "x" }), { id: "tabcdefghij", status: "running" });
   for (const bad of [{ id: "pc-1", status: "running" }, { id: "tabcdefghij", status: "Running!" }, { id: "tabcdefghij" }, null]) {
     assert.throws(() => parseSandbox(bad), TenantError, JSON.stringify(bad));
+  }
+});
+
+test("exact excludes become clean relative paths", () => {
+  assert.deepEqual(exactExcludes(["./a/", "b//c", "d", "./e/./f"]), ["a", "b/c", "d", "e/f"]);
+  for (const bad of ["", ".", "./", "..", "../x", "/etc", "a/../.."]) {
+    assert.throws(() => exactExcludes([bad]), SyncError, JSON.stringify(bad));
   }
 });

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,11 +106,19 @@ func TestCopyArchiveRefuses(t *testing.T) {
 		{"deep escaping symlink", []member{{name: "a/l", typ: tar.TypeSymlink, link: "../../x"}}, DefaultArchiveLimits},
 		{"dot-dot after a segment", []member{{name: "l", typ: tar.TypeSymlink, link: "a/../b"}}, DefaultArchiveLimits},
 		{"empty symlink", []member{{name: "l", typ: tar.TypeSymlink, link: ""}}, DefaultArchiveLimits},
+		{"name not UTF-8", []member{{name: "a\xff", typ: tar.TypeReg, body: "x"}}, DefaultArchiveLimits},
+		{"target not UTF-8", []member{{name: "l", typ: tar.TypeSymlink, link: "a\xff"}}, DefaultArchiveLimits},
 		{"hard link", []member{{name: "f", typ: tar.TypeReg, body: "x"}, {name: "h", typ: tar.TypeLink, link: "f"}}, DefaultArchiveLimits},
 		{"device", []member{{name: "null", typ: tar.TypeChar}}, DefaultArchiveLimits},
 		{"fifo", []member{{name: "p", typ: tar.TypeFifo}}, DefaultArchiveLimits},
 		{"twice", []member{{name: "f", typ: tar.TypeReg, body: "x"}, {name: "./f", typ: tar.TypeReg, body: "y"}}, DefaultArchiveLimits},
-		{"symlink then a file through it", []member{{name: "d", typ: tar.TypeSymlink, link: "e"}, {name: "d", typ: tar.TypeDir}}, DefaultArchiveLimits},
+		{"symlink then a directory of the same name", []member{{name: "d", typ: tar.TypeSymlink, link: "e"}, {name: "d", typ: tar.TypeDir}}, DefaultArchiveLimits},
+		{"member below a symlink", []member{{name: "d", typ: tar.TypeSymlink, link: "e"}, {name: "d/x", typ: tar.TypeReg, body: "x"}}, DefaultArchiveLimits},
+		// d/a points at the root, so d/a/a would land at the root and point
+		// one level above it.
+		{"climb through a symlink", []member{{name: "d/", typ: tar.TypeDir}, {name: "d/a", typ: tar.TypeSymlink, link: ".."},
+			{name: "d/a/a", typ: tar.TypeSymlink, link: ".."}}, DefaultArchiveLimits},
+		{"member below a file", []member{{name: "f", typ: tar.TypeReg, body: "x"}, {name: "f/x", typ: tar.TypeReg, body: "y"}}, DefaultArchiveLimits},
 		{"too many members", []member{{name: "a", typ: tar.TypeReg}, {name: "b", typ: tar.TypeReg}}, ArchiveLimits{MaxBytes: 1 << 20, MaxEntries: 1}},
 		{"too big", []member{{name: "a", typ: tar.TypeReg, body: big}}, ArchiveLimits{MaxBytes: 1024, MaxEntries: 10}},
 	} {
@@ -143,12 +152,24 @@ func TestCopyArchiveRawTricks(t *testing.T) {
 		{"no end marker", good[:1024]},
 		{"garbage", bytes.Repeat([]byte{0xff}, 1024)},
 		{"sparse pax", rawPAX(t, "GNU.sparse.major", "1")},
+		{"data after the end", append(slices.Clone(good), 'x')},
+		{"long trailer", append(slices.Clone(good), make([]byte, maxArchiveTrailer+1)...)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := CopyArchive(io.Discard, bytes.NewReader(tt.data), DefaultArchiveLimits); !errors.Is(err, ErrArchive) {
 				t.Errorf("err %v, want ErrArchive", err)
 			}
 		})
+	}
+}
+
+// TestCopyArchiveTrailer accepts the zeros GNU tar pads its record with.
+func TestCopyArchiveTrailer(t *testing.T) {
+	good := mkTar(t, member{name: "a", typ: tar.TypeReg, body: "hello"})
+	padded := append(slices.Clone(good), make([]byte, 10240-len(good))...)
+	st, err := CopyArchive(io.Discard, bytes.NewReader(padded), DefaultArchiveLimits)
+	if err != nil || st.Files != 1 {
+		t.Fatalf("stats %+v, err %v", st, err)
 	}
 }
 

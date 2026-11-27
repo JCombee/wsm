@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Archives from a sandbox are untrusted input (CLAUDE.md invariant 8). The
@@ -19,19 +20,30 @@ import (
 
 // ArchiveLimits bound one archive.
 type ArchiveLimits struct {
-	// MaxBytes caps the archive read from the sandbox and, apart, the file
-	// content written out.
+	// MaxBytes caps the file content. The archive read from the sandbox may
+	// add the headers of MaxEntries members on top (rawLimit).
 	MaxBytes int64
 	// MaxEntries caps the members.
 	MaxEntries int
 }
 
-// DefaultArchiveLimits are the limits of the plugin's sync (spike 05).
-var DefaultArchiveLimits = ArchiveLimits{MaxBytes: 1 << 30, MaxEntries: 100000}
+// DefaultArchiveLimits are the limits of the provider plugin's own reader
+// (DEFAULT_TAR_LIMITS in integrations/paperclip-provider/src/tar.ts), so
+// wsm refuses no archive on size that the plugin would take.
+var DefaultArchiveLimits = ArchiveLimits{MaxBytes: 2 << 30, MaxEntries: 200000}
+
+// rawLimit caps the archive bytes read from the sandbox: the content, three
+// blocks per member for its headers, and some room for the end.
+func (l ArchiveLimits) rawLimit() int64 {
+	return l.MaxBytes + 512*(3*int64(l.MaxEntries)+64) + maxArchiveTrailer
+}
 
 const (
 	maxArchivePath    = 4096
 	maxArchiveSegment = 255
+	// maxArchiveTrailer caps the zeros after the end marker. GNU tar pads
+	// its output to a record of 10 KiB.
+	maxArchiveTrailer = 64 << 10
 )
 
 // ArchiveStats count what an archive held.
@@ -91,20 +103,27 @@ func (c *countingReader) endMarker() bool {
 
 // CopyArchive reads a tar stream from src, checks every member and writes
 // a canonical tar of the same tree to dst. The root entry ("." or "./")
-// is dropped. On an error dst holds a truncated archive without an end
-// marker, which every tar reader refuses.
+// is dropped. It reads src to its end: after the end marker only zeros may
+// follow. On an error dst holds a truncated archive without an end marker,
+// which every tar reader refuses.
 func CopyArchive(dst io.Writer, src io.Reader, lim ArchiveLimits) (ArchiveStats, error) {
 	var st ArchiveStats
-	in := &countingReader{r: src, max: lim.MaxBytes}
+	in := &countingReader{r: src, max: lim.rawLimit()}
 	tr := tar.NewReader(in)
 	tw := tar.NewWriter(dst)
-	seen := map[string]bool{}
+	// kinds holds the type of every member so far. A member below a symlink
+	// would be written through it on extraction, so it is refused, as is one
+	// below a file.
+	kinds := map[string]byte{}
 	entries := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			if !in.endMarker() {
 				return st, archiveErr("truncated archive (no end marker)")
+			}
+			if err := zerosOnly(in); err != nil {
+				return st, err
 			}
 			break
 		}
@@ -130,10 +149,17 @@ func CopyArchive(dst io.Writer, src io.Reader, lim ArchiveLimits) (ArchiveStats,
 		if err != nil {
 			return st, err
 		}
-		if seen[name] {
+		if _, dup := kinds[name]; dup {
 			return st, archiveErr("member %q appears twice", name)
 		}
-		seen[name] = true
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			switch kinds[dir] {
+			case tar.TypeSymlink:
+				return st, archiveErr("member %q lies below the symlink %q", name, dir)
+			case tar.TypeReg:
+				return st, archiveErr("member %q lies below the file %q", name, dir)
+			}
+		}
 		out := &tar.Header{
 			Name:    name,
 			Mode:    hdr.Mode & 0o777,
@@ -161,12 +187,14 @@ func CopyArchive(dst io.Writer, src io.Reader, lim ArchiveLimits) (ArchiveStats,
 			}
 			st.Files++
 			st.Bytes += n
+			kinds[name] = tar.TypeReg
 		case tar.TypeDir:
 			out.Typeflag, out.Name = tar.TypeDir, name+"/"
 			if err := tw.WriteHeader(out); err != nil {
 				return st, err
 			}
 			st.Dirs++
+			kinds[name] = tar.TypeDir
 		case tar.TypeSymlink:
 			if err := checkArchiveLink(name, hdr.Linkname); err != nil {
 				return st, err
@@ -176,6 +204,7 @@ func CopyArchive(dst io.Writer, src io.Reader, lim ArchiveLimits) (ArchiveStats,
 				return st, err
 			}
 			st.Symlinks++
+			kinds[name] = tar.TypeSymlink
 		default:
 			return st, archiveErr("member %q has type %q; only files, directories and symlinks pass", name, hdr.Typeflag)
 		}
@@ -186,6 +215,34 @@ func CopyArchive(dst io.Writer, src io.Reader, lim ArchiveLimits) (ArchiveStats,
 	return st, nil
 }
 
+// zerosOnly reads r to its end and fails on anything but zeros, or on more
+// than maxArchiveTrailer bytes.
+func zerosOnly(r io.Reader) error {
+	buf := make([]byte, 4096)
+	var n int64
+	for {
+		k, err := r.Read(buf)
+		n += int64(k)
+		if n > maxArchiveTrailer {
+			return archiveErr("more than %d bytes after the end marker", maxArchiveTrailer)
+		}
+		for _, b := range buf[:k] {
+			if b != 0 {
+				return archiveErr("data after the end of the archive")
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			if errors.Is(err, ErrArchive) {
+				return err
+			}
+			return archiveErr("%v", err)
+		}
+	}
+}
+
 // cleanArchiveName checks a member name and returns it without "./" in
 // front and without a trailing slash.
 func cleanArchiveName(raw string) (string, error) {
@@ -194,6 +251,9 @@ func cleanArchiveName(raw string) (string, error) {
 	}
 	if strings.ContainsRune(raw, 0) {
 		return "", archiveErr("member name holds a NUL byte")
+	}
+	if !utf8.ValidString(raw) {
+		return "", archiveErr("member name is not valid UTF-8")
 	}
 	if strings.HasPrefix(raw, "/") {
 		return "", archiveErr("absolute member name %.100q", raw)
@@ -222,7 +282,7 @@ func cleanArchiveName(raw string) (string, error) {
 // the root. ".." may only lead the target: after a normal segment it could
 // climb through another symlink.
 func checkArchiveLink(name, target string) error {
-	if target == "" || len(target) > maxArchivePath || strings.ContainsRune(target, 0) {
+	if target == "" || len(target) > maxArchivePath || strings.ContainsRune(target, 0) || !utf8.ValidString(target) {
 		return archiveErr("symlink %s has a bad target", name)
 	}
 	if strings.HasPrefix(target, "/") {

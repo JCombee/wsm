@@ -8,8 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { test, type TestContext } from "node:test";
-import { ExecError, runExec, runStreaming } from "../src/exec.ts";
+import { ExecError, runExec, runStreaming, silentLog } from "../src/exec.ts";
+import { syncOut } from "../src/sync.ts";
 import { encodeFrame, FRAME, FrameDecoder, TenantClient, type Frame } from "../src/tenant.ts";
+import { archive, member } from "./tarbuild.ts";
 
 interface WireSpec {
   argv: string[];
@@ -20,10 +22,42 @@ interface WireSpec {
   stdout_limit?: number;
 }
 
+interface ArchiveWire {
+  path: string;
+  exclude: string[];
+  exclude_exact: boolean;
+  follow_symlinks: boolean;
+  timeout_seconds: number;
+}
+
 interface Fake {
   client: TenantClient;
   specs: WireSpec[];
   cancelled: string[];
+  archives: ArchiveWire[];
+}
+
+const GOOD = archive(
+  member({ name: "new.txt" }, Buffer.from("new")),
+  member({ name: "d/", type: "5" }),
+  member({ name: "d/in", type: "2", link: "../new.txt" }),
+);
+
+/** serveArchive plays wsm's archive route: by path, an archive, a refusal or a broken stream. */
+function serveArchive(spec: ArchiveWire, res: http.ServerResponse): void {
+  if (spec.path === "/ok") {
+    res.writeHead(200, { "content-type": "application/x-tar" });
+    res.end(GOOD);
+    return;
+  }
+  if (spec.path === "/refused") return send(res, 422, { error: "archive refused: symlink evil points to an absolute path" });
+  if (spec.path === "/broken") {
+    res.writeHead(200, { "content-type": "application/x-tar" });
+    res.write(GOOD.subarray(0, 1024));
+    setTimeout(() => res.socket?.destroy(), 20);
+    return;
+  }
+  send(res, 404, { error: "no such sandbox" });
 }
 
 const KNOWN = "tabcdefghij";
@@ -107,12 +141,23 @@ async function fakeTenant(t: TestContext): Promise<Fake | null> {
   const socketPath = path.join(dir, "tenant.sock");
   const specs: WireSpec[] = [];
   const cancelled: string[] = [];
+  const archives: ArchiveWire[] = [];
   const known = new Set([KNOWN]);
   // Upgraded sockets leave the HTTP server's bookkeeping: track them for cleanup.
   const upgraded = new Set<Duplex>();
   const server = http.createServer((req, res) => {
     const url = req.url ?? "";
     const m = /^\/v1\/tenant\/sandboxes\/([^/]+)$/.exec(url);
+    if (req.method === "POST" && /^\/v1\/tenant\/sandboxes\/[^/]+\/archive$/.test(url)) {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const spec = JSON.parse(Buffer.concat(chunks).toString("utf8")) as ArchiveWire;
+        archives.push(spec);
+        serveArchive(spec, res);
+      });
+      return;
+    }
     req.resume();
     if (req.method === "GET" && url === "/v1/tenant/whoami") return send(res, 200, { project: "app", peer_uid: 60600, peer_gid: 60600, peer_pid: 1 });
     if (req.method === "GET" && url === "/v1/tenant/sandboxes") return send(res, 200, [...known].map((id) => ({ id, status: "running", created_at: "2026-11-24T00:00:00Z" })));
@@ -167,7 +212,7 @@ async function fakeTenant(t: TestContext): Promise<Fake | null> {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(dir, { recursive: true, force: true });
   });
-  return { client: new TenantClient(socketPath), specs, cancelled };
+  return { client: new TenantClient(socketPath), specs, cancelled, archives };
 }
 
 const target = { sandbox: KNOWN };
@@ -251,4 +296,53 @@ test("stop ends a command and a dropped connection cancels one", async (t) => {
   await assert.rejects(b.done);
   for (let i = 0; i < 50 && f.cancelled.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(f.cancelled, ["hang"]);
+});
+
+test("archive streams wsm's archive and sends the spec as data", async (t) => {
+  const f = await fakeTenant(t);
+  if (!f) return;
+  const s = await f.client.openArchive(KNOWN, { path: "/ok", exclude: ["node_modules"], timeoutSeconds: 9 }, 5000);
+  const chunks: Buffer[] = [];
+  for await (const c of s) chunks.push(c as Buffer);
+  assert.deepEqual(Buffer.concat(chunks), GOOD);
+  assert.deepEqual(f.archives, [{ path: "/ok", exclude: ["node_modules"], exclude_exact: false, follow_symlinks: false, timeout_seconds: 9 }]);
+  await assert.rejects(f.client.openArchive("../x", { path: "/ok", timeoutSeconds: 9 }, 5000), /invalid sandbox id/);
+});
+
+test("archive refusal carries the tenant API's reason", async (t) => {
+  const f = await fakeTenant(t);
+  if (!f) return;
+  await assert.rejects(
+    f.client.openArchive(KNOWN, { path: "/refused", timeoutSeconds: 9 }, 5000),
+    /status 422: archive refused: symlink evil points to an absolute path/,
+  );
+});
+
+test("sync out takes wsm's archive and keeps the target when it breaks", async (t) => {
+  const f = await fakeTenant(t);
+  if (!f) return;
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "wsm-syncout-"));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  const dst = path.join(base, "ws");
+  await fs.mkdir(dst);
+  await fs.writeFile(path.join(dst, "old.txt"), "old");
+  const ctx = { target, timeoutMs: 5000, log: silentLog, client: f.client };
+  const dir = (over: Record<string, unknown>) => [{ operationId: "op", files: [{ kind: "directory" as const, sourcePath: "/ok", targetPath: dst, ...over }] }];
+
+  const r = await syncOut(ctx, dir({ exclude: ["dist"] }));
+  assert.equal(r[0]?.filesTransferred, 1);
+  assert.deepEqual((await fs.readdir(dst)).sort(), ["d", "new.txt"]);
+  assert.deepEqual(f.archives[0], { path: "/ok", exclude: ["._*", "dist"], exclude_exact: false, follow_symlinks: false, timeout_seconds: 5 });
+
+  await syncOut(ctx, dir({ preserveSourceEntries: true, followSymlinks: true, exclude: ["./a/", "b/c"] }));
+  assert.deepEqual(f.archives[1], { path: "/ok", exclude: ["a", "b/c"], exclude_exact: true, follow_symlinks: true, timeout_seconds: 5 });
+
+  // A broken stream or a refusal leaves the target as it was, and no staging behind.
+  await fs.writeFile(path.join(dst, "keep.txt"), "keep");
+  await assert.rejects(syncOut(ctx, dir({ sourcePath: "/broken" })));
+  await assert.rejects(syncOut(ctx, dir({ sourcePath: "/refused" })), /archive refused/);
+  await assert.rejects(syncOut(ctx, dir({ preserveSourceEntries: true, exclude: ["../x"] })), /not a path inside the source/);
+  assert.deepEqual((await fs.readdir(dst)).sort(), ["d", "keep.txt", "new.txt"]);
+  assert.deepEqual(await fs.readdir(base), ["ws"]);
+  assert.equal(f.archives.length, 4);
 });

@@ -66,10 +66,11 @@ Every route is under `/v1/tenant/`:
 | `POST sandboxes/{id}/start` and `/stop` | Starts or stops it; 204. |
 | `DELETE sandboxes/{id}` | Deletes it; 204. |
 | `POST sandboxes/{id}/exec` | Runs a command, as a stream (section 6). |
+| `POST sandboxes/{id}/archive` | Returns a directory of the sandbox as a tar archive that wsm checked and wrote out again (ADR 0027, P3). |
 
 - **Tenant sandboxes:** a sandbox's tenant ID is its slug: `t` and ten random characters from `[a-z0-9]`. It gets the origin `tenant`.
 - **What a control room sees:** only sandboxes with origin `tenant` in its own project, with an ID of that form. Any other sandbox, the owner's or another project's, gets the same 404 as an unknown ID.
-- **Bodies:** strict JSON, refusing unknown fields and trailing data. They are capped at 16 KiB for a create and 2 MiB for an exec spec.
+- **Bodies:** strict JSON, refusing unknown fields and trailing data. They are capped at 16 KiB for a create, 2 MiB for an exec spec and 1 MiB for an archive spec.
 - **Origins elsewhere:** the owner's API marks its sandboxes `cli`, or `dashboard` when the dashboard calls it (`api.Server.DashboardHandler`). Neither API takes an origin from the request body.
 
 ### 4. The ceiling
