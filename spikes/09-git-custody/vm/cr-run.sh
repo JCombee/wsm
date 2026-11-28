@@ -61,15 +61,27 @@ echo "cr-issue-status=$(pc -sS "$API/issues/$IID" | jq -r .status)"
 for rid in $(jq -r '.[].id' "$RAW/runs.json"); do
 	pc -sS "$API/heartbeat-runs/$rid/log?offset=0&limitBytes=8000000" >"$RAW/log-$rid.json"
 done
-# The scenario's KEY=value lines, out of Paperclip's NDJSON run logs.
-jq -r '
-	(.content // "") | split("\n") | map(fromjson? | .chunk? | strings) | join("")
-	| split("\n")[]
-	| if startswith("{") then ((fromjson? | [.. | strings] | .[] | split("\n")[]) // .) else . end
-	| sub("^\\s+"; "")' "$RAW"/log-*.json 2>/dev/null |
-	grep -oE '^(scenario|commit|commit-tree|custody-[a-z_-]+|s07-end)=.*' >"$RAW/run-kv.txt"
+# The scenario's KEY=value lines, out of Paperclip's NDJSON run logs, one
+# file per run (a run's log can hold a line twice: the stdout chunk and the
+# result event).
+run_kv() {
+	jq -r '
+		(.content // "") | split("\n") | map(fromjson? | .chunk? | strings) | join("")
+		| split("\n")[]
+		| if startswith("{") then ((fromjson? | [.. | strings] | .[] | split("\n")[]) // .) else . end
+		| sub("^\\s+"; "")' "$1" 2>/dev/null |
+		grep -oE '^(scenario|commit|commit-tree|custody-[a-z_-]+|s07-end)=.*'
+}
+: >"$RAW/run-kv.txt"
+calls_all=0
+for f in "$RAW"/log-*.json; do
+	[[ -e $f ]] || continue
+	run_kv "$f" >>"$RAW/run-kv.txt"
+	# Paperclip may wake the agent more than once, and every run calls the
+	# MCP: the audit check needs the calls of all runs, not of the first.
+	c=$(run_kv "$f" | sed -n 's/^custody-calls=//p' | head -1)
+	calls_all=$((calls_all + ${c:-0}))
+done
 awk -F= '!seen[$1]++' "$RAW/run-kv.txt" | sed 's/^/run-/'
-# Paperclip may wake the agent more than once, and every run calls the MCP:
-# the audit check needs the calls of all runs, not of the first.
-echo "run-custody-calls-all=$(awk -F= '$1=="custody-calls" {s+=$2} END {print s+0}' "$RAW/run-kv.txt")"
+echo "run-custody-calls-all=$calls_all"
 cr_log_since "$T_START" | grep -F '[plugin]' | grep -oE 's07 lease acquire sandbox=t[a-z0-9]{10}' | sort -u | sed 's/^.*sandbox=/run-sandbox=/' | head -3
