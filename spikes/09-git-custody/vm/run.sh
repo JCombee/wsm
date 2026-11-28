@@ -551,7 +551,7 @@ phase_cr() {
 	signed=$(kv "$out" run-custody-signed_tip)
 	tree=$(kv "$out" run-commit-tree)
 	v=$(verify_line "$signed")
-	echo "$(kv "$out" run-custody-calls)" >>"$STATE/sandbox-calls"
+	echo "$(kv "$out" run-custody-calls-all)" >>"$STATE/sandbox-calls"
 	if [[ $(kv "$out" run-custody-state) == pushed && $remote == agent/t* && $(remote_ref "refs/heads/$remote") == "$signed" && $v == "G|$AGENT|$OWNER|$tree" ]]; then
 		res CR-RUN PASS "runs $(kv "$out" cr-runs); the run's push request: pushed to $remote=$signed; verify $v"
 	else

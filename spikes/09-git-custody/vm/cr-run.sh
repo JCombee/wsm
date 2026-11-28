@@ -67,5 +67,9 @@ jq -r '
 	| split("\n")[]
 	| if startswith("{") then ((fromjson? | [.. | strings] | .[] | split("\n")[]) // .) else . end
 	| sub("^\\s+"; "")' "$RAW"/log-*.json 2>/dev/null |
-	grep -oE '^(scenario|commit|commit-tree|custody-[a-z_-]+|s07-end)=.*' | awk -F= '!seen[$1]++' | sed 's/^/run-/'
+	grep -oE '^(scenario|commit|commit-tree|custody-[a-z_-]+|s07-end)=.*' >"$RAW/run-kv.txt"
+awk -F= '!seen[$1]++' "$RAW/run-kv.txt" | sed 's/^/run-/'
+# Paperclip may wake the agent more than once, and every run calls the MCP:
+# the audit check needs the calls of all runs, not of the first.
+echo "run-custody-calls-all=$(awk -F= '$1=="custody-calls" {s+=$2} END {print s+0}' "$RAW/run-kv.txt")"
 cr_log_since "$T_START" | grep -F '[plugin]' | grep -oE 's07 lease acquire sandbox=t[a-z0-9]{10}' | sort -u | sed 's/^.*sandbox=/run-sandbox=/' | head -3
