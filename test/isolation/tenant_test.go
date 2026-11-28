@@ -459,8 +459,8 @@ func TestTenantCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.api.SetMaxSandboxes(context.Background(), a.project.slug, 5) })
-	sb := a.create(ctx, t, "")
-	r = a.call(ctx, t, "POST", "sandboxes", "")
+	sb := a.create(ctx, t, "{}")
+	r = a.call(ctx, t, "POST", "sandboxes", "{}")
 	if r.Status != http.StatusForbidden || !strings.Contains(r.Body, "sandbox limit") {
 		t.Errorf("create above the maximum: %d %s", r.Status, r.Body)
 	}
@@ -534,8 +534,10 @@ func TestTenantExec(t *testing.T) {
 		t.Errorf("stop: %d %+v %s", r.Status, r.Exit, r.Err)
 	}
 	time.Sleep(2 * time.Second)
-	r = execIn([]string{"bash", "-c", "cat /proc/[0-9]*/comm 2>/dev/null"}, nil, "", 30)
-	if strings.Contains(r.Stdout, "sleep") {
+	// The sandbox's own main process may be "sleep infinity", so look for
+	// the test's "sleep 300" by its full command line.
+	r = execIn([]string{"bash", "-c", `for f in /proc/[0-9]*/cmdline; do tr '\0' ' ' <"$f" 2>/dev/null; echo; done`}, nil, "", 30)
+	if strings.Contains(r.Stdout, "sleep 300") {
 		t.Errorf("sleep still runs after the timeout and the stop: %q", r.Stdout)
 	}
 
@@ -556,7 +558,7 @@ func TestTenantExec(t *testing.T) {
 func TestTenantCrossProject(t *testing.T) {
 	ctx := ctxService(t)
 	f := tenants(t)
-	sbB := f.b.create(ctx, t, "")
+	sbB := f.b.create(ctx, t, "{}")
 	// An owner sandbox of A with a slug in the tenant form.
 	const ownerSlug = "towner00001"
 	if _, err := wsm(ctx, "sandbox", "create", s.a.slug+"/"+ownerSlug); err != nil {

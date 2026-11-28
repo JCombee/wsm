@@ -27,7 +27,7 @@ import (
 func TestTenantArchive(t *testing.T) {
 	ctx := ctxService(t)
 	a := tenants(t).a
-	sb := a.create(ctx, t, "")
+	sb := a.create(ctx, t, "{}")
 	got, ok, err := findSandbox(ctx, a.project.slug, sb.ID)
 	if err != nil || !ok {
 		t.Fatalf("sandbox %s in the owner's API: %v %v", sb.ID, ok, err)
