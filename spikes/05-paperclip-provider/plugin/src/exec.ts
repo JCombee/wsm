@@ -244,8 +244,11 @@ export function runStreaming(spec: ExecSpec, opts: { stdin?: Readable | Buffer; 
   const log = opts.log ?? silentLog;
   const limit = opts.stderrLimit ?? 1 << 20;
   const { child, startedAt } = startExec({ ...spec, interactive: opts.stdin !== undefined });
+  // A reader that gave up (a refused archive) leaves unread data in stdout,
+  // and the child's "close" waits for stdout to end, so kill drops it too.
   const kill = () => {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    child.stdout?.destroy();
   };
   const done = new Promise<ExecResult>((resolve, reject) => {
     const err: Buffer[] = [];
