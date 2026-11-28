@@ -129,19 +129,24 @@ phase_setup() {
 	id -u "$GITU" >/dev/null 2>&1 || useradd --system --create-home --home-dir /srv/s09 --shell /usr/bin/git-shell "$GITU"
 	install -d -m 0755 -o "$GITU" -g "$GITU" /srv/s09
 	install -d -m 0700 -o "$GITU" -g "$GITU" /srv/s09/.ssh
-	rm -rf "$REMOTE" "$STATE/seed"
+	# The seed lives in the git user's home: $STATE is 0700 root, so a push
+	# from there as $GITU cannot change into it.
+	SEEDDIR=/srv/s09/seed
+	rm -rf "$REMOTE" "$SEEDDIR" "$STATE/seed"
 	runuser -u "$GITU" -- env HOME=/srv/s09 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare -b main "$REMOTE"
-	git init -q -b main "$STATE/seed"
-	mkdir -p "$STATE/seed/.s05" "$STATE/seed/src"
-	cp "$HERE/scenario.sh" "$STATE/seed/.s05/run.sh"
-	cp "$HERE/mcp.mjs" "$STATE/seed/.s05/mcp.mjs"
-	printf '# s09\n\nThe test remote of spike 09.\n' >"$STATE/seed/README.md"
-	printf 'app\n' >"$STATE/seed/src/app.txt"
-	git -C "$STATE/seed" add -A
-	git -C "$STATE/seed" -c user.name="S5 Owner" -c user.email=owner@s09.invalid commit -q -m "Initial commit"
-	chown -R "$GITU:$GITU" "$STATE/seed"
-	runuser -u "$GITU" -- env HOME=/srv/s09 GIT_CONFIG_GLOBAL=/dev/null git -C "$STATE/seed" push -q "$REMOTE" main
+	git init -q -b main "$SEEDDIR"
+	mkdir -p "$SEEDDIR/.s05" "$SEEDDIR/src"
+	cp "$HERE/scenario.sh" "$SEEDDIR/.s05/run.sh"
+	cp "$HERE/mcp.mjs" "$SEEDDIR/.s05/mcp.mjs"
+	printf '# s09\n\nThe test remote of spike 09.\n' >"$SEEDDIR/README.md"
+	printf 'app\n' >"$SEEDDIR/src/app.txt"
+	git -C "$SEEDDIR" add -A
+	git -C "$SEEDDIR" -c user.name="S5 Owner" -c user.email=owner@s09.invalid commit -q -m "Initial commit"
+	chown -R "$GITU:$GITU" "$SEEDDIR"
+	runuser -u "$GITU" -- env HOME=/srv/s09 GIT_CONFIG_GLOBAL=/dev/null git -C "$SEEDDIR" push -q "$REMOTE" main
+	rm -rf "$SEEDDIR"
 	SEED=$(remote_ref refs/heads/main)
+	[[ -n $SEED ]] || echo "the seed commit did not reach the test remote" >&2
 	echo "$SEED" >"$STATE/seed-sha"
 
 	log "custodyd"
@@ -188,6 +193,10 @@ phase_setup() {
 check_remote() {
 	local refs main notes=() ok=1 key
 	main=$(cat "$STATE/seed-sha")
+	[[ -n $main ]] || {
+		ok=0
+		notes+=("the test remote has no main")
+	}
 	refs=$("$CUSTODYD" update "$PROJECT" 2>&1)
 	[[ $(jq -r '.refs["refs/heads/main"] // empty' <<<"$refs" 2>/dev/null) == "$main" ]] || {
 		ok=0
