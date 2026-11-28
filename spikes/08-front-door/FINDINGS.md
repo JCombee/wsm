@@ -1,6 +1,6 @@
 # Spike 08 (S4): the front door — findings
 
-**Status: built and unit-tested; the VM run is pending (26 November 2026).** test-on-vm could not start a VM: its slot was held by a `create_vm` that never returned. The design findings below come from Paperclip's source (release commit `c0f13289`, v2026.1117.0) and from the prototype's tests. The criteria in `briefs/2026-11-26-spike-08-front-door.md` are measured on the VM; until then no criterion counts as passed.
+**Status: passed on the VM (28 November 2026): 15 of 15 criteria PASS, go for P4.** The design findings below come from Paperclip's source (release commit `c0f13289`, v2026.1117.0) and from the prototype's tests; the VM run in "Results (VM)" confirms them against the real board.
 
 ## What is built
 
@@ -100,4 +100,13 @@
 
 ## Results (VM)
 
-Pending. Run `vm/run.sh all` on `ubuntu-26.04-public`, as the brief describes.
+Run `spikes/runs/20261128T1237Z-2bdac6c-tov-d24bc145` (fresh `ubuntu-26.04-public` VM, Ubuntu 26.04.1, kernel 7.0.0-43, Podman 5.7.0; src.tar `f0931885…` from commit `2bdac6c`): **15 of 15 PASS.**
+
+- **One login is enough.** After the passkey login and the one-time `/board-auth` token, the board UI and `/api/companies` answer 200 with no Paperclip password (`BOARD-LOGIN`). The double login of plan §6.3 goes away.
+- **The front door enforces CSRF.** An unsafe request or WebSocket upgrade with another board's origin, a preview origin, the dashboard origin, `null`, `http` or no `Origin` gets 403 from the front door; the board's own origin reaches Paperclip (`BOARD-ORIGIN`). The live-events WebSocket works through the front door and delivered its first event right after an issue was created (`BOARD-WS`).
+- **Headers and cookies.** Only the injected `x-paperclip-cloud-*` headers reach Paperclip; client copies are replaced, and the wsm cookie, `Authorization` and `Forwarded` are stripped (`BOARD-STRIP`, `BOARD-HEADERS`). Paperclip set no cookies at all in this mode, so cookie tossing has nothing to reach (`COOKIES`).
+- **Tokens.** A board token works once, only for its own host; a wrong try spends it, and it expires after 60 s (`BOARD-TOKEN`).
+- **Webhooks.** Every listed webhook route reached Paperclip; any other route or method got 404 from the front door, bodies over 1 MiB got 413, and 12 of 30 quick requests got 429. The webhook host serves no board, not even with a board cookie (`HOOKS-*`).
+- **Paperclip's port.** Another host user on Paperclip's loopback port, without headers, gets 403 on `/api/companies` (`direct-port`). That is Paperclip's sign-up-off answer, not a lock; P4 item 4 still applies.
+- **Audit.** 95 JSON lines, each with a decision; no token, cookie, session or tenant-token value in the audit, the journal or any response (`AUDIT`).
+- **S2 intact.** Spike 07's setup with the front door's public URLs: 10 PASS, 0 FAIL (`S2-INTACT`). The setup took about 700 s.
