@@ -1,10 +1,8 @@
 # Spike 09 (S5): git custody — findings
 
-**Status: built and tested locally; the VM run is pending (27 November 2026).**
+**Status: passed on the VM (28 November 2026): 15 of 15 criteria PASS, go for P5.** See "Results (VM)" for the run and the two runner bugs it took.
 
-- test-on-vm could not start a VM: `create_vm` hung twice.
-- The cause is in test-on-vm itself: its Proxmox client never arms a request timeout. See `briefs/aandachtspunten.md`.
-- The findings below come from local tests with real git 2.43 and OpenSSH 9.6. No criterion of `briefs/2026-11-26-spike-09-git-custody.md` counts as passed until the VM run.
+- The findings below came first from local tests with real git 2.43 and OpenSSH 9.6; the VM run (git 2.53 on the host, 2.47 in the control room) confirms them.
 
 ## What is built
 
@@ -149,4 +147,17 @@ Two of these tests need Unix sockets, which the local sandbox forbids. They skip
 
 ## Results (VM)
 
-Pending. Run `vm/run.sh all` on `ubuntu-26.04-public`, as the brief describes.
+Run `spikes/runs/20261128T1328Z-047855a-tov-d24bc145` (fresh `ubuntu-26.04-public` VM, Ubuntu 26.04.1, kernel 7.0.0-43, Podman 5.7.0): **15 of 15 PASS.**
+
+- **Push requests** work end to end through the MCP with each sandbox's own token: `pushed`, `up_to_date`, a forced rewrite on `agent/<sandbox>` only, `review` for `.github/workflows/ci.yml` with `changes_requested` and then an approval, and `main` never changes. Re-signed commits verify as `G` with the agent as author and the owner as committer; re-signing is deterministic (`PUSH-FF`). A push request takes 0.4 to 2 s.
+- **Hostile input** is refused: a tree with `.git`, a commit with an odd header and a bundle over 8 MiB, and five bad arguments before any exec. No quarantine ref is left for the `.git` tree (`PUSH-HOSTILE`). Sandbox B gets the same answer for A's request as for a random ID (`PUSH-CROSS`).
+- **No credentials** in a sandbox or in the control room: no key files, no env, no credential helper (`NO-CREDS-*`).
+- **The control room** fetches the code bundle over its tenant socket (extra parameters and a bad branch get 400), and a Paperclip run on that origin pushes through the MCP (`CR-BUNDLE`, `CR-RUN`).
+- **Audit:** the chain is intact; 29 MCP lines for 29 client requests, 401s included; no token or key material (`AUDIT`).
+- **Open question answered:** git 2.53 (Ubuntu 26.04) *does* run fsck on `git fetch <bundle>` with `transfer.fsckObjects`; it refused a `.git` tree (`git-fetch-fsck`). The intake keeps `index-pack --strict` in a temporary object directory anyway: it does not depend on the git version.
+- **The control room's git** is 2.47.3; its argv sampler saw one distinct git command and no `-c` options during the run (`cr-git-argv`). Whether Paperclip runs fsck on `git-delta.bundle` remains open for P5.
+
+What the run took (all runner bugs, no custody change):
+- The seed push ran as `s09git` from `/root/s09` (0700), so the test remote stayed empty, and `SETUP-REMOTE` passed on two empty values. The seed now lives in `s09git`'s home, and an empty main fails (`171ed8a`).
+- Paperclip ran the agent three times, because the issue is never set to `done` (an S1 trap), and each run pushed once. The audit check counted only the first run's calls and expected two lines fewer than custodyd had rightly written. It now sums one count per run log (`fa5ba24`, `047855a`). The final `AUDIT` was measured on the same VM with the corrected count, by rerunning only `audit` and `collect`.
+- For P5: close the issue at the end of a run, or the agent keeps waking and pushing.
