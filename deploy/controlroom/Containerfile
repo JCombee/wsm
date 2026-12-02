@@ -72,7 +72,12 @@ RUN npm install -g --no-audit --no-fund --prefix /opt/paperclip \
       @paperclipai/server/node_modules/@openai/codex-linux-x64 \
       @paperclipai/server/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64 \
       @paperclipai/server/provider-assets/copilot \
- && rm -rf /root/.npm /tmp/*
+ && rm -rf /root/.npm /tmp/* \
+ && chmod -R a-w /opt/paperclip
+# /opt/paperclip is made read-only in the step that writes it: a chmod in a
+# later step copies every file into a new layer (about 1 GB), and each copy
+# of the image (build store, the control room's store, its keep-id remap)
+# pays for it again. Root still writes the patches and the loader below.
 # Gap 1 of spike 07 (ADR 0026): Paperclip's workspace commands (runtime
 # services, jobs, provision, teardown, seed and repair) never run in a
 # control room. The script refuses a server whose patched files differ from
@@ -133,7 +138,8 @@ COPY deploy/controlroom/postgres.sh deploy/controlroom/init.mjs /opt/wsm-cr/
 RUN install -d -o 1000 -g 1000 -m 0700 /paperclip /pgdata \
  && chmod 0555 /opt/wsm-cr/postgres.sh && chmod 0444 /opt/wsm-cr/init.mjs \
  && find /opt/wsm-plugins -type l -delete \
- && chmod -R a-w /opt/wsm-plugins/distribution/wsm /opt/paperclip /opt/wsm-cr \
+ && chmod -R a-w /opt/wsm-plugins/distribution/wsm /opt/wsm-cr \
+ && find /opt/paperclip -perm /222 -exec chmod a-w {} + \
  && node /opt/wsm-build/catalog.mjs /opt/wsm-plugins/distribution wsm wsm.sandbox-provider wsm \
       >/opt/wsm-build/catalog.txt \
  && chmod -R a-w /opt/wsm-plugins /opt/wsm-build
