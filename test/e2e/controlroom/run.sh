@@ -147,6 +147,12 @@ usage() {
 phase_setup() {
 	local out ids img s3 i st t0
 	log "setup: project $SLUG"
+	# The images need several GB (agent image, two control room images and
+	# podman load's copy in /var/tmp); fail now, not 20 minutes into a build.
+	local free
+	free=$(df -m --output=avail / | tail -1 | tr -d ' ')
+	info disk-before "${free}MiB free on /"
+	((free >= ${E2E_MIN_FREE_MB:-6000})) || die "only ${free}MiB free on /; need ${E2E_MIN_FREE_MB:-6000} (set E2E_MIN_FREE_MB to override)"
 	bash "$HERE/gen-containerfile.sh" "$NODE_VERSION" >"$STATE/Containerfile" || die "gen-containerfile.sh failed"
 	if [[ -z $(project_field id) ]]; then
 		wsm project create --slug "$SLUG" --containerfile "$STATE/Containerfile" 2>&1 | tee "$RESULTS/setup-project.txt"
@@ -341,7 +347,7 @@ phase_run() {
 	done
 	runlog "$RAW"/log-*.json >"$RESULTS/runlog.txt"
 	cr logs --since "$(date -u -d "@$T_START" +%Y-%m-%dT%H:%M:%SZ)" "$CTR" >"$RAW/cr.log" 2>&1
-	grep -oE 'wsm (lease|duplex|exec|realize|archive|prepare|sync)[^\x1b]{0,300}' "$RAW/cr.log" >"$RESULTS/plugin-log.txt"
+	grep -oP 'wsm (lease|duplex|exec|realize|archive|prepare|sync)[^\x1b]{0,300}' "$RAW/cr.log" >"$RESULTS/plugin-log.txt"
 	info run-duration "issue to quiet: $(($(date +%s) - T_START))s; runs: $(awk -F'\t' '{printf "%s/%s ", $2, $3}' "$RESULTS/runs.tsv")"
 
 	# RUN-E2E: the run succeeds over the duplex bridge without the fallback,
@@ -437,7 +443,7 @@ phase_collect() {
 	load_cr
 	usage collect
 	cr ps -a --format '{{.Names}} {{.Status}}' >"$RESULTS/pod-ps.txt" 2>&1
-	cr logs "$CTR" 2>&1 | grep -oE 'wsm (lease|duplex|exec|realize|archive)[^\x1b]{0,300}' | tail -200 >"$RESULTS/plugin-log-all.txt"
+	cr logs "$CTR" 2>&1 | grep -oP 'wsm (lease|duplex|exec|realize|archive)[^\x1b]{0,300}' | tail -200 >"$RESULTS/plugin-log-all.txt"
 	df -h / /var/tmp /home >"$RESULTS/df.txt" 2>&1
 	# Scrub: no secret value may leave the VM in results/.
 	cat "$STATE/token" "$STATE/denied-value" 2>/dev/null | sed '/^$/d' >"$STATE/secret-values"
@@ -467,10 +473,11 @@ run) phase_run ;;
 ws) phase_ws ;;
 collect) phase_collect ;;
 all)
+	# collect always runs, so a failed run still gets its usage and scrub.
+	trap 'phase_collect' EXIT
 	phase_setup
 	phase_run
 	phase_ws
-	phase_collect
 	;;
 *)
 	echo "usage: run.sh setup|run|ws|collect|all" >&2
