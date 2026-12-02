@@ -80,7 +80,21 @@ func (r *execRun) waitPID(t *testing.T) int {
 	return 0
 }
 
-func groupGone(pgid int) bool { return syscall.Kill(-pgid, 0) != nil }
+// groupGone reports whether the process group is gone within a few seconds.
+// Killed members that were reparented stay zombies until their new parent
+// (init or a subreaper) reaps them, and kill(2) still finds a zombie, so a
+// check right after the kill races with that reaper.
+func groupGone(pgid int) bool {
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if syscall.Kill(-pgid, 0) != nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 func TestExecExitAndOutput(t *testing.T) {
 	t.Parallel()

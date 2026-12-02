@@ -391,8 +391,14 @@ func TestMCPSandboxInfo(t *testing.T) {
 
 	// The tools take no identity.
 	r = mcpFromSandbox(ctx, t, s.a, mcpRequest{Op: "list"})
-	if r.Error != "" || len(r.Tools) != 3 {
-		t.Fatalf("tools/list: %s %+v", r.Error, r.Tools)
+	var names []string
+	for _, tool := range r.Tools {
+		names = append(names, tool.Name)
+	}
+	sort.Strings(names)
+	want := "push_request push_status sandbox_info service_enable services_available"
+	if r.Error != "" || strings.Join(names, " ") != want {
+		t.Fatalf("tools/list: %s %+v, want exactly %s", r.Error, r.Tools, want)
 	}
 	for _, tool := range r.Tools {
 		for _, prop := range tool.Properties {
