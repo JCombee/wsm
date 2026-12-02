@@ -322,6 +322,14 @@ func TestControlRoomPod(t *testing.T) {
 		}
 	}
 
+	// NO-CREDS (invariant 15): no SSH key, git credential or forge token
+	// in the control room.
+	if out, err := pc("sh", "-c", `grep -rlsE 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY' /paperclip /home /root /tmp /etc/ssh 2>/dev/null | grep -v '^/etc/ssh/ssh_host_';
+		env | grep -iE '^(GH_TOKEN|GITHUB_TOKEN|GITLAB_TOKEN|GIT_ASKPASS|SSH_ASKPASS|SSH_AUTH_SOCK)=' | cut -d= -f1;
+		git config --system --get-regexp '^credential' 2>/dev/null; git config --global --get-regexp '^credential' 2>/dev/null; true`); err != nil || strings.TrimSpace(out) != "" {
+		t.Errorf("credentials in the control room: %v: %s", err, out)
+	}
+
 	// Egress from the pod is the control room's: closed.
 	before := crBlocked(t)
 	if out, err := pc("node", "-e", `const s=require("net").connect(443,"1.1.1.1");s.setTimeout(5000,()=>process.exit(3));s.on("connect",()=>process.exit(0));s.on("error",()=>process.exit(4))`); err == nil {
