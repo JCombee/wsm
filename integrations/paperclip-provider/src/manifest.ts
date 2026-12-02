@@ -8,7 +8,7 @@ const manifest: PaperclipPluginManifestV1 = {
   description: "Runs agent commands in hardened wsm sandboxes through wsm's tenant API.",
   author: "wsm",
   categories: ["automation"],
-  capabilities: ["environment.drivers.register"],
+  capabilities: ["environment.drivers.register", "events.subscribe"],
   entrypoints: {
     worker: "./dist/worker.js",
   },

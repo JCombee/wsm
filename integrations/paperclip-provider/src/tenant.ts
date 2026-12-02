@@ -18,6 +18,7 @@
 import http from "node:http";
 import type { Socket } from "node:net";
 import type { Readable } from "node:stream";
+import type { AuditEvent } from "./events.ts";
 import { SANDBOX_ID_RE } from "./lease.ts";
 
 export const TENANT_SOCKET = "/run/wsm/tenant.sock";
@@ -409,6 +410,20 @@ export class TenantClient {
     TenantClient.checkId(id);
     const r = await this.request("POST", `/v1/tenant/sandboxes/${id}/stop`);
     if (r.status !== 204) throw TenantClient.fail("stop sandbox", r);
+  }
+
+  /**
+   * postEvents sends Paperclip event summaries to wsm's audit (ADR 0031). wsm
+   * writes each before it answers, and skips IDs it has seen.
+   */
+  async postEvents(events: AuditEvent[]): Promise<{ accepted: number; duplicates: number }> {
+    const r = await this.request("POST", "/v1/tenant/events", { events });
+    if (r.status !== 200) throw TenantClient.fail("events", r);
+    const b = r.body;
+    if (!isObject(b) || typeof b.accepted !== "number" || typeof b.duplicates !== "number") {
+      throw new TenantError("tenant API events: malformed answer", 0);
+    }
+    return { accepted: b.accepted, duplicates: b.duplicates };
   }
 
   /** remove deletes a sandbox. It returns false when it was already gone. */

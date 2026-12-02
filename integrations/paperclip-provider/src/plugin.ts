@@ -26,6 +26,7 @@ import type {
 } from "@paperclipai/plugin-sdk";
 import { parseConfig as parseStrict, type WsmConfig } from "./config.ts";
 import { DuplexChannels } from "./duplex.ts";
+import { AUDIT_EVENT_TYPES, EventForwarder } from "./events.ts";
 import { describe, runExec, setTenantClient, type ExecLog, type ExecSpec } from "./exec.ts";
 import { Origin } from "./origin.ts";
 import { Sandboxes } from "./sandboxes.ts";
@@ -49,6 +50,7 @@ const tenant = new TenantClient();
 setTenantClient(tenant);
 const sandboxes = new Sandboxes(tenant, log);
 const origin = new Origin(tenant, log);
+const events = new EventForwarder(tenant, log);
 
 /** refreshOrigin brings the local origin up to date; a failure leaves it as it was. */
 async function refreshOrigin(force: boolean): Promise<void> {
@@ -116,6 +118,13 @@ const plugin = definePlugin({
     pluginContext = ctx;
     ctx.logger.info("wsm wsm sandbox provider ready (tenant API)");
     void refreshOrigin(true);
+    // The audit summary (ADR 0031): a closed list of events, as IDs only.
+    for (const type of AUDIT_EVENT_TYPES) {
+      ctx.events.on(type, async (e) => {
+        events.add(e);
+      });
+    }
+    ctx.logger.info(`wsm audit events subscribed (${AUDIT_EVENT_TYPES.length} types)`);
   },
 
   async onHealth() {
@@ -252,6 +261,7 @@ const plugin = definePlugin({
   },
 
   async onShutdown() {
+    await events.flush();
     await duplex.closeAll();
   },
 });
