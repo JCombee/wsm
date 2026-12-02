@@ -139,7 +139,7 @@ RUN install -d -o 1000 -g 1000 -m 0700 /paperclip /pgdata \
  && chmod 0555 /opt/wsm-cr/postgres.sh && chmod 0444 /opt/wsm-cr/init.mjs \
  && find /opt/wsm-plugins -type l -delete \
  && chmod -R a-w /opt/wsm-plugins/distribution/wsm /opt/wsm-cr \
- && find /opt/paperclip -perm /222 -exec chmod a-w {} + \
+ && find /opt/paperclip ! -type l -perm /222 -exec chmod a-w {} + \
  && node /opt/wsm-build/catalog.mjs /opt/wsm-plugins/distribution wsm wsm.sandbox-provider wsm \
       >/opt/wsm-build/catalog.txt \
  && chmod -R a-w /opt/wsm-plugins /opt/wsm-build
