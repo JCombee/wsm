@@ -138,6 +138,10 @@ type Server struct {
 	// Enroll creates a one-time passkey registration link; nil disables
 	// POST /v1/auth/enroll.
 	Enroll func(ctx context.Context) (string, time.Time, error)
+	// StepUp reports whether a dashboard request carries a valid step-up
+	// token for scope (ADR 0030) and uses it up. nil refuses every
+	// action that needs step-up from the dashboard.
+	StepUp func(r *http.Request, scope string) bool
 	Logf   func(format string, args ...any)
 }
 
@@ -239,13 +243,23 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 // decodeBody strictly parses a JSON request body of at most limit bytes
 // into v.
 func decodeBody(r *http.Request, limit int64, v any) error {
+	_, err := readBody(r, limit, v)
+	return err
+}
+
+// readBody decodes a JSON body strictly into v and returns its raw bytes.
+func readBody(r *http.Request, limit int64, v any) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		return fmt.Errorf("%w: read body: %v", sandbox.ErrInvalid, err)
+		return nil, fmt.Errorf("%w: read body: %v", sandbox.ErrInvalid, err)
 	}
 	if int64(len(data)) > limit {
-		return fmt.Errorf("%w: body exceeds %d bytes", sandbox.ErrInvalid, limit)
+		return nil, fmt.Errorf("%w: body exceeds %d bytes", sandbox.ErrInvalid, limit)
 	}
+	return data, decodeBytes(data, v)
+}
+
+func decodeBytes(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

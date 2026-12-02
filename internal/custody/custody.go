@@ -862,6 +862,12 @@ func (s *Service) reviewable(ctx context.Context, p db.Project, reqID string) (d
 	return req, nil
 }
 
+// Reviewable returns a request of project p that waits for review, or
+// ErrNotFound or ErrNotInReview.
+func (s *Service) Reviewable(ctx context.Context, p db.Project, reqID string) (db.PushRequest, error) {
+	return s.reviewable(ctx, p, reqID)
+}
+
 // Approve pushes a request that waits for review, exactly the re-signed
 // object the owner saw. The caller has checked the owner (the admin
 // socket, or the dashboard with step-up).

@@ -203,6 +203,7 @@ func runServe(e env) error {
 			return usageError{err.Error()}
 		}
 		apiServer.Enroll = authSvc.NewEnrollToken
+		apiServer.StepUp = authSvc.ConsumeStepUp
 		go authSvc.Cleanup(ctx, time.Hour)
 	}
 	apiHandler := apiServer.Handler()

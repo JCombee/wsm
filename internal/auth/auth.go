@@ -125,14 +125,17 @@ type Service struct {
 
 	mu         sync.Mutex
 	ceremonies map[string]ceremony // keyed by the hash of the cookie value
+	stepUps    map[string]stepUp   // keyed by the hash of the token
 }
 
 type ceremony struct {
-	kind      string // "register" or "login"
-	data      webauthn.SessionData
-	tokenHash string // register: the enroll token
-	name      string // register: the passkey's name
-	expires   time.Time
+	kind        string // "register", "login" or "stepup"
+	data        webauthn.SessionData
+	tokenHash   string // register: the enroll token
+	name        string // register: the passkey's name
+	sessionHash string // stepup: the session it belongs to
+	scope       string // stepup: the action it covers
+	expires     time.Time
 }
 
 // New returns a Service for cfg.
@@ -156,7 +159,7 @@ func New(store *db.Store, cfg Config, logf func(format string, args ...any)) (*S
 		logf = func(string, ...any) {}
 	}
 	return &Service{store: store, wa: wa, cfg: cfg, origin: origin, now: time.Now, logf: logf,
-		ceremonies: map[string]ceremony{}}, nil
+		ceremonies: map[string]ceremony{}, stepUps: map[string]stepUp{}}, nil
 }
 
 // Origin returns the dashboard origin.
@@ -305,6 +308,8 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/login/begin", s.loginBegin)
 	mux.HandleFunc("POST /auth/login/finish", s.loginFinish)
 	mux.HandleFunc("POST /auth/logout", s.logout)
+	mux.HandleFunc("POST /auth/stepup/begin", s.stepUpBegin)
+	mux.HandleFunc("POST /auth/stepup/finish", s.stepUpFinish)
 	mux.HandleFunc("GET /preview-auth", s.previewAuth)
 	mux.HandleFunc("GET /board-auth", s.boardAuth)
 	return mux

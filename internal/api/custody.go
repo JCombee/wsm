@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,10 +48,32 @@ type ChangesRequest struct {
 // maxDiff caps the diff of a push request in review.
 const maxDiff = 2 << 20
 
-// errStepUp refuses an approval or a custody change from the dashboard:
-// both need step-up with the passkey, which P5b adds (ADR 0029). A custody
-// change could empty the sensitive paths, which is as good as an approval.
-var errStepUp = errors.New("this needs step-up, which the dashboard does not have yet; use 'wsm push approve' or 'wsm project custody'")
+// errStepUp refuses an approval or a custody change from the dashboard
+// without a valid step-up token (ADR 0030). A custody change could empty
+// the sensitive paths, which is as good as an approval.
+var errStepUp = errors.New("this needs step-up: confirm with your passkey")
+
+// ApproveScope is the step-up scope of approving one push request: the
+// project, the request and the re-signed tip the owner saw.
+func ApproveScope(projectID, requestID, signedTip string) string {
+	return "push_approve:" + projectID + ":" + requestID + ":" + signedTip
+}
+
+// CustodyScope is the step-up scope of one custody change: the project
+// and the SHA-256 of the exact request body.
+func CustodyScope(projectID string, body []byte) string {
+	sum := sha256.Sum256(body)
+	return "custody:" + projectID + ":" + hex.EncodeToString(sum[:])
+}
+
+// stepUp checks a dashboard request's step-up token for scope. The CLI
+// needs none: the admin socket is full administration (ADR 0005).
+func (s *Server) stepUp(r *http.Request, origin, scope string) bool {
+	if origin == db.OriginCLI {
+		return true
+	}
+	return s.StepUp != nil && s.StepUp(r, scope)
+}
 
 func (s *Server) custodyProject(r *http.Request) (db.Project, error) {
 	if s.Custody == nil {
@@ -82,18 +106,19 @@ func toCustody(c db.Custody) Custody {
 }
 
 func (s *Server) setCustody(w http.ResponseWriter, r *http.Request, origin string) {
-	if origin != db.OriginCLI {
-		s.writeError(w, r, fmt.Errorf("%w: %v", sandbox.ErrCeiling, errStepUp))
-		return
-	}
 	p, err := s.custodyProject(r)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
 	var req SetCustodyRequest
-	if err := decodeBody(r, maxRequestBody, &req); err != nil {
+	body, err := readBody(r, maxRequestBody, &req)
+	if err != nil {
 		s.writeError(w, r, err)
+		return
+	}
+	if !s.stepUp(r, origin, CustodyScope(p.ID, body)) {
+		s.writeError(w, r, fmt.Errorf("%w: %v", sandbox.ErrCeiling, errStepUp))
 		return
 	}
 	if _, err := s.Custody.Configure(r.Context(), p, custody.Setup{CommitterName: req.CommitterName,
@@ -168,19 +193,31 @@ func (s *Server) pushDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) approvePush(w http.ResponseWriter, r *http.Request, origin string) {
-	if origin != db.OriginCLI {
-		s.writeError(w, r, fmt.Errorf("%w: %v", sandbox.ErrCeiling, errStepUp))
-		return
-	}
 	p, err := s.custodyProject(r)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
+	id := r.PathValue("id")
+	actor := origin
+	if origin != db.OriginCLI {
+		// The token names the re-signed tip the owner saw; Approve pushes
+		// only the tip stored with the request, which must be that one.
+		current, err := s.Custody.Reviewable(r.Context(), p, id)
+		if err != nil {
+			s.writeError(w, r, custodyErr(err))
+			return
+		}
+		if !s.stepUp(r, origin, ApproveScope(p.ID, current.ID, current.SignedTip)) {
+			s.writeError(w, r, fmt.Errorf("%w: %v", sandbox.ErrCeiling, errStepUp))
+			return
+		}
+		actor = origin + "+stepup"
+	}
 	// The push outlives a client that went away.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
 	defer cancel()
-	req, err := s.Custody.Approve(ctx, p, r.PathValue("id"), "cli")
+	req, err := s.Custody.Approve(ctx, p, id, actor)
 	if err != nil {
 		s.writeError(w, r, custodyErr(err))
 		return

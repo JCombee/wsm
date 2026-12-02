@@ -65,31 +65,87 @@ func TestCustodyRoutes(t *testing.T) {
 		t.Fatal("changes on unknown request")
 	}
 
-	// The dashboard cannot approve without step-up.
+	// The dashboard needs step-up (ADR 0030). The fake checks the scope
+	// the API computes; it grants only what grant holds.
+	var grant string
+	var asked []string
+	s.StepUp = func(r *http.Request, scope string) bool {
+		asked = append(asked, scope)
+		return scope == grant && r.Header.Get("X-WSM-Step-Up") == "ok"
+	}
 	dash := httptest.NewServer(s.DashboardHandler())
 	t.Cleanup(dash.Close)
-	resp, err := http.Post(dash.URL+"/v1/projects/app/pushes/pr-000000000001/approve", "application/json", nil)
-	if err != nil {
+	do := func(method, path, body, token string) int {
+		t.Helper()
+		req, _ := http.NewRequest(method, dash.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("X-WSM-Step-Up", token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// An unknown request is unknown before any step-up.
+	if code := do(http.MethodPost, "/v1/projects/app/pushes/pr-000000000001/approve", "", "ok"); code != http.StatusNotFound {
+		t.Fatalf("dashboard approve of an unknown request: %d", code)
+	}
+	sb := &db.Sandbox{ProjectID: p.ID, Slug: "main"}
+	if err := s.Manager.Store.CreateSandbox(ctx, sb, func(string) string { return "pod" }); err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("dashboard approve: %d", resp.StatusCode)
-	}
-	// Nor change the custody setup, which could empty the sensitive paths.
-	put, _ := http.NewRequest(http.MethodPut, dash.URL+"/v1/projects/app/custody",
-		strings.NewReader(`{"committer_name":"x","committer_email":"x@y","default_sensitive":true}`))
-	put.Header.Set("Content-Type", "application/json")
-	resp, err = http.DefaultClient.Do(put)
-	if err != nil {
+	pr := db.PushRequest{ID: "pr-0000000000aa", ProjectID: p.ID, SandboxID: sb.ID, SandboxSlug: "main", Branch: "main",
+		Repo: ".", RemoteBranch: "agent/main", SignedTip: strings.Repeat("ab", 20)}
+	if err := s.Manager.Store.StartPushRequest(ctx, &pr); err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("dashboard custody change: %d", resp.StatusCode)
+	pr.State = db.PushReview
+	if err := s.Manager.Store.UpdatePushRequest(ctx, &pr, db.PushRunning); err != nil {
+		t.Fatal(err)
+	}
+	approve := "/v1/projects/app/pushes/" + pr.ID + "/approve"
+	grant = ApproveScope(p.ID, pr.ID, strings.Repeat("cd", 20)) // another tip
+	for _, token := range []string{"", "ok"} {
+		if code := do(http.MethodPost, approve, "", token); code != http.StatusForbidden {
+			t.Fatalf("dashboard approve with token %q for another tip: %d", token, code)
+		}
+	}
+	if want := ApproveScope(p.ID, pr.ID, pr.SignedTip); asked[len(asked)-1] != want {
+		t.Fatalf("approve asked for scope %q, want %q", asked[len(asked)-1], want)
+	}
+	if got, _ := s.Manager.Store.PushRequestByID(ctx, pr.ID); got.State != db.PushReview {
+		t.Fatalf("request left review: %s", got.State)
+	}
+
+	// A custody change needs step-up for its exact body.
+	body := `{"committer_name":"x","committer_email":"x@y","default_sensitive":true}`
+	if code := do(http.MethodPut, "/v1/projects/app/custody", body, "ok"); code != http.StatusForbidden {
+		t.Fatalf("dashboard custody change without a grant: %d", code)
+	}
+	grant = CustodyScope(p.ID, []byte(body))
+	if code := do(http.MethodPut, "/v1/projects/app/custody", body+" ", "ok"); code != http.StatusForbidden {
+		t.Fatalf("dashboard custody change with another body: %d", code)
 	}
 	if got, _ := c.Custody(ctx, "app"); got.Default || got.CommitterEmail != "o@example.invalid" {
 		t.Fatalf("custody changed from the dashboard: %+v", got)
+	}
+	if code := do(http.MethodPut, "/v1/projects/app/custody", body, "ok"); code != http.StatusOK {
+		t.Fatalf("dashboard custody change with step-up: %d", code)
+	}
+	if got, _ := c.Custody(ctx, "app"); !got.Default || got.CommitterEmail != "x@y" {
+		t.Fatalf("custody after a stepped-up change: %+v", got)
+	}
+
+	// Without a step-up checker the dashboard can do neither.
+	s.StepUp = nil
+	if code := do(http.MethodPost, approve, "", "ok"); code != http.StatusForbidden {
+		t.Fatalf("dashboard approve without a checker: %d", code)
+	}
+	if code := do(http.MethodPut, "/v1/projects/app/custody", body, "ok"); code != http.StatusForbidden {
+		t.Fatalf("dashboard custody change without a checker: %d", code)
 	}
 }
 

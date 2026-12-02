@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (P5a, 2 December 2026). Step-up for approvals in the dashboard and the provider plugin's side follow in P5b.
+Accepted (P5a, 2 December 2026). Step-up for approvals in the dashboard followed in P5b (ADR 0030); so did the provider plugin's side (item 7).
 
 ## Context
 
