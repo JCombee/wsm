@@ -554,3 +554,31 @@ func TestHooks(t *testing.T) {
 		t.Errorf("after a second: %d", w.Code)
 	}
 }
+
+func TestHookLimiterIgnoresUnknownHosts(t *testing.T) {
+	e := setup(t)
+	post := func(host string) int {
+		r := httptest.NewRequest("POST", "https://"+host+"/api/chat-webhooks/p/slack", strings.NewReader("{}"))
+		return e.serve(r).Code
+	}
+	for range HookBurst {
+		if got := post(shopHook); got != 200 {
+			t.Fatalf("within the burst: %d", got)
+		}
+	}
+	// Junk hosts get 404 and no bucket, so they cannot reset shop's.
+	for i := range 50 {
+		if got := post(fmt.Sprintf("junk%d.%s", i, hookDomain)); got != 404 {
+			t.Fatalf("junk host: %d", got)
+		}
+	}
+	e.hooks.limit.mu.Lock()
+	n := len(e.hooks.limit.buckets)
+	e.hooks.limit.mu.Unlock()
+	if n != 1 {
+		t.Errorf("%d buckets, want 1", n)
+	}
+	if got := post(shopHook); got != 429 {
+		t.Errorf("after the burst: %d", got)
+	}
+}

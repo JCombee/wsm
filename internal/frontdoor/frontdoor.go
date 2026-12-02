@@ -370,6 +370,12 @@ func (h *Hooks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.respond(w, ev, http.StatusNotFound, "deny", "not found")
 		return
 	}
+	// Only a project with a control room gets a rate bucket, so junk
+	// host names under the wildcard cannot crowd out a real one.
+	if _, err := h.resolve(r.Context(), slug, false); errors.Is(err, ErrNoControlRoom) || errors.Is(err, db.ErrNotFound) {
+		h.respond(w, ev, http.StatusNotFound, "deny", "unknown host")
+		return
+	}
 	if !h.limit.allow(host) {
 		h.respond(w, ev, http.StatusTooManyRequests, "rate-limit", "too many requests")
 		return
@@ -526,8 +532,8 @@ type bucket struct {
 	last   time.Time
 }
 
-// maxBuckets bounds the limiter's memory; hosts are project slugs, so a
-// full map only happens with very many projects, and then it starts over.
+// maxBuckets bounds the limiter's memory. Buckets exist only for projects
+// with a control room; at the bound, one other bucket makes room.
 const maxBuckets = 4096
 
 func newLimiter(perMinute, burst int, now func() time.Time) *limiter {
@@ -542,7 +548,10 @@ func (l *limiter) allow(key string) bool {
 	b, ok := l.buckets[key]
 	if !ok {
 		if len(l.buckets) >= maxBuckets {
-			clear(l.buckets)
+			for k := range l.buckets {
+				delete(l.buckets, k)
+				break
+			}
 		}
 		b = &bucket{tokens: l.burst, last: now}
 		l.buckets[key] = b
