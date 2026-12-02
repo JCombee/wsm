@@ -21,3 +21,4 @@ PodmanArgs=--memory=512m --pids-limit=256
 [Service]
 Restart=always
 RestartSec=5
+TimeoutStartSec=900

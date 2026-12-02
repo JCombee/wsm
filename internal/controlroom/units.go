@@ -200,10 +200,19 @@ func (u *unit) limits(l limits) {
 	u.line("PodmanArgs=--memory=%s --pids-limit=%d", l.memory, l.pids)
 }
 
+// startTimeout bounds a container's start. The first start of a container
+// on the control room image remaps its layers: rootless Podman without
+// overlay shifting copies and chowns the whole image (about 3 GB) for the
+// pod's keep-id mapping, which took longer than systemd's default 90 s on
+// the small VM. A start that times out deletes the half-made layer and
+// begins again, so a short timeout never converges.
+const startTimeout = "TimeoutStartSec=900"
+
 func (u *unit) restart() {
 	u.section("Service")
 	u.line("Restart=always")
 	u.line("RestartSec=5")
+	u.line(startTimeout)
 }
 
 // s3Env is how Paperclip and the start check find the object store.
@@ -288,7 +297,7 @@ func Units(c PodConfig) ([]Unit, error) {
 	check.section("Service")
 	check.line("Type=oneshot")
 	check.line("RemainAfterExit=yes")
-	check.line("TimeoutStartSec=300")
+	check.line(startTimeout)
 
 	// Paperclip as a Cloud stack (spike 07): authenticated with public
 	// exposure, sign-up off, so only wsm's trusted headers get in, and
