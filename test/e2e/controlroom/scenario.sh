@@ -20,6 +20,8 @@ echo "env-names=$(node -e 'console.log(Object.keys(process.env).sort().join(",")
 # The run's sandbox is a wsm sandbox: no control room path, no Podman socket.
 [ -e /paperclip ] && echo "cr-path=present" || echo "cr-path=absent"
 [ -e /run/wsm/tenant.sock ] && echo "tenant-sock=present" || echo "tenant-sock=absent"
+# The MCP servers Paperclip hands the run, and whether they answer from here.
+node .s05/mcp-probe.mjs 2>/dev/null
 printf 'hello from the sandbox\n' >E2E.txt
 git add E2E.txt &&
 	git -c user.name=mock-agent -c user.email=mock@example.invalid commit -q -m "E2E commit from the sandbox"

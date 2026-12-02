@@ -96,7 +96,8 @@ func TestContainerfilePatchesPaperclip(t *testing.T) {
 
 // TestContainerfileManagedConfig parses the managed config the way the
 // image's environment holds it: valid JSON, the pinned catalog version, the
-// wsm plugin and environment, and the managed features (duplex on).
+// wsm plugin and environment, and the managed features (duplex and
+// isolated workspaces on).
 func TestContainerfileManagedConfig(t *testing.T) {
 	data, err := os.ReadFile("../../deploy/controlroom/Containerfile")
 	if err != nil {
@@ -126,7 +127,8 @@ func TestContainerfileManagedConfig(t *testing.T) {
 	if err := dec.Decode(&c); err != nil {
 		t.Fatalf("managed config %s: %v", raw, err)
 	}
-	want := map[string]bool{"enableManagedSandboxOnly": true, "enableOwnerInstanceAdmin": true, "enableSandboxDuplexBridge": true}
+	want := map[string]bool{"enableManagedSandboxOnly": true, "enableOwnerInstanceAdmin": true, "enableSandboxDuplexBridge": true,
+		"enableIsolatedWorkspaces": true}
 	if c.V != 1 || c.Mode != "cloud" || c.CatalogVersion != PaperclipVersion || !maps.Equal(c.Features, want) ||
 		!slices.Equal(c.Plugins.AutoInstall, []string{"wsm"}) || len(c.Environments) != 1 ||
 		c.Environments[0].Name != "wsm" || c.Environments[0].Provider != "wsm" || len(c.Environments[0].Config) != 0 {

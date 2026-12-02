@@ -26,6 +26,10 @@ RUN cat > /usr/local/lib/mockllm.mjs <<'EOF_MOCK'
 $(cat "$HERE/mockllm.mjs")
 EOF_MOCK
 RUN chmod 0644 /usr/local/lib/mockllm.mjs
+# The mock model's fake key lives in the image, not in the agent config:
+# Paperclip refuses an inline value with a key-like name for a low_trust_review
+# run (ADR 0031). It is a fixed placeholder, not a secret.
+ENV ANTHROPIC_API_KEY=mock-key
 WORKDIR /workspace
 # wsm keeps the image CMD (ADR 0007): the mock model starts with the container.
 CMD ["sh", "-c", "MOCK_ADDR=127.0.0.1:8787 node /usr/local/lib/mockllm.mjs >>/tmp/mockllm.log 2>&1 & exec sleep infinity"]

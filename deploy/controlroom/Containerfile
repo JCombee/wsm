@@ -52,10 +52,13 @@ ENV PAPERCLIP_TELEMETRY_DISABLED=1 \
 # - enableSandboxDuplexBridge: runs talk to the board over the duplex bridge,
 #   one tenant exec stream, instead of the file bridge (plan §13.6, decision
 #   4). A managed feature, so a board user cannot switch it off either.
+# - enableIsolatedWorkspaces: Paperclip refuses a low_trust_review run
+#   without it (ADR 0031). Projects keep a shared workspace unless they ask
+#   for isolation; low-trust runs always get an isolated one.
 # - The hidden setting answers every plugin management route with 403.
 # The catalog version must be the installed Paperclip version; a step below
 # checks it.
-ENV PAPERCLIP_MANAGED_CONFIG="{\"v\":1,\"mode\":\"cloud\",\"catalogVersion\":\"${PAPERCLIP_VERSION}\",\"features\":{\"enableManagedSandboxOnly\":true,\"enableOwnerInstanceAdmin\":true,\"enableSandboxDuplexBridge\":true},\"plugins\":{\"autoInstall\":[\"wsm\"]},\"environments\":[{\"name\":\"wsm\",\"provider\":\"wsm\",\"config\":{}}]}" \
+ENV PAPERCLIP_MANAGED_CONFIG="{\"v\":1,\"mode\":\"cloud\",\"catalogVersion\":\"${PAPERCLIP_VERSION}\",\"features\":{\"enableManagedSandboxOnly\":true,\"enableOwnerInstanceAdmin\":true,\"enableSandboxDuplexBridge\":true,\"enableIsolatedWorkspaces\":true},\"plugins\":{\"autoInstall\":[\"wsm\"]},\"environments\":[{\"name\":\"wsm\",\"provider\":\"wsm\",\"config\":{}}]}" \
     PAPERCLIP_HIDDEN_SETTINGS=instance.plugins
 # git: Paperclip manages the project workspaces with it. It never holds a
 # credential (invariant 15).

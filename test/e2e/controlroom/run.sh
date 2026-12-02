@@ -4,15 +4,18 @@
 # wsm sandbox through the provider plugin, over the duplex bridge.
 #
 # Usage (as root on a disposable VM, after install.sh with the serve flags):
-#   bash run.sh setup|run|ws|collect|all
+#   bash run.sh setup|run|ws|lowtrust|collect|all
 #
 # Phases:
 #   setup    project p3e2e with the agent image (gen-containerfile.sh), its
 #            control room (build, images, start), board health, provision.
 #   run      agent, repository, issue; checks RUN-E2E, NO-LOCAL, LEASES,
-#            ENV-DENY.
+#            ENV-DENY, AUDIT-SUMMARY and MCP-GW (P6, ADR 0031).
 #   ws       WS-SERVICE (P2c): starting runtime services through the
 #            workspaces must not run anything in the control room.
+#   lowtrust low_trust_review (P6, ADR 0031): a low-trust agent on its own
+#            Paperclip project; checks LT-RUN, LT-BOUNDARY, LT-INLINE and
+#            LT-LEASES.
 #   collect  memory and disk use, the control room's wsm log lines, a
 #            secret scrub of results/.
 #
@@ -214,16 +217,34 @@ new_value() {
 	(umask 077 && head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32 >"$1")
 }
 
+# wsm_env_id prints the ID of Paperclip's managed wsm environment.
+wsm_env_id() {
+	call GET "/companies/$CID/environments" >/dev/null
+	jq -r '[.[]? | select(.driver=="sandbox" and (.config.provider // "")=="wsm" and (.status // "active")=="active")]
+		| (map(select(.name=="wsm")) + .) | first | .id // empty' "$RAW/resp.json"
+}
+
+# wait_agent <id> waits until the agent's lifecycle operation is done.
+wait_agent() {
+	local i st last="" t0
+	t0=$(date +%s)
+	for i in $(seq 1 90); do
+		st=$(pc -sS "$API/agents/$1" | jq -r '[.status, (.lifecycleOperation.phase // "none")] | join("/")')
+		[[ $st != "$last" ]] && log "agent ${1:0:8} $st after $(($(date +%s) - t0))s" && last=$st
+		[[ $st == */none ]] && break
+		sleep 2
+	done
+	info "agent-lifecycle-${1:0:8}" "$last after $(($(date +%s) - t0))s"
+}
+
 ensure_agent() {
-	local code eid i st last="" t0
+	local code eid
 	AID=
 	[[ -f $STATE/agent.env ]] && source "$STATE/agent.env"
 	[[ -n $AID ]] && pc -fsS -o /dev/null "$API/agents/$AID" && return 0
 	new_value "$STATE/denied-value"
-	code=$(call GET "/companies/$CID/environments")
-	eid=$(jq -r '[.[]? | select(.driver=="sandbox" and (.config.provider // "")=="wsm" and (.status // "active")=="active")]
-		| (map(select(.name=="wsm")) + .) | first | .id // empty' "$RAW/resp.json")
-	info environment "GET environments -> $code; wsm environment ${eid:-none}"
+	eid=$(wsm_env_id)
+	info environment "wsm environment ${eid:-none}"
 	# GH_TOKEN is on env_deny (sandbox.DefaultEnvDeny): the tenant API must
 	# strip it. The agent JSON holds its value, so it goes through a 0600 file.
 	(umask 077 && jq -n --arg env "$eid" --rawfile d "$STATE/denied-value" '{name:"e2e-mock-claude", adapterType:"claude_local", runner:"legacy",
@@ -237,29 +258,32 @@ ensure_agent() {
 	info agent "POST agents -> $code status=$(jq -r '.status // empty' "$RAW/resp.json") environment=$(jq -r '.defaultEnvironmentId // "none"' "$RAW/resp.json")"
 	[[ -n $AID ]] || die "could not create the agent: $(resp_brief)"
 	printf 'AID=%s\n' "$AID" >"$STATE/agent.env"
-	t0=$(date +%s)
-	for i in $(seq 1 90); do
-		st=$(pc -sS "$API/agents/$AID" | jq -r '[.status, (.lifecycleOperation.phase // "none")] | join("/")')
-		[[ $st != "$last" ]] && log "agent $st after $(($(date +%s) - t0))s" && last=$st
-		[[ $st == */none ]] && break
-		sleep 2
-	done
-	info agent-lifecycle "$last after $(($(date +%s) - t0))s"
+	wait_agent "$AID"
+}
+
+# new_project <repo dir> <scenario> <workspace name> [parent issue] makes a
+# repository in the control room with the scenario as .s05/run.sh and the MCP
+# probe next to it, and a Paperclip project on it; it sets NP_PRJ and NP_WS.
+new_project() {
+	local repo=$1 scen=$2 name=$3 parent=${4:-} code
+	crx sh -c 'set -e; rm -rf "$1"; mkdir -p "$1/.s05"; git init -q -b main "$1"' sh "$repo"
+	crx sh -c 'cat >"$1/.s05/run.sh" && printf "# e2e\n" >"$1/README.md"' sh "$repo" <"$scen"
+	crx sh -c 'cat >"$1/.s05/mcp-probe.mjs"' sh "$repo" <"$HERE/mcp-probe.mjs"
+	crx sh -c 'printf "%s\n" "$2" >"$1/.s05/parent"' sh "$repo" "$parent"
+	crx git -C "$repo" add README.md .s05
+	crx git -C "$repo" -c user.name=owner -c user.email=owner@example.invalid commit -q -m "Initial commit"
+	# Under enableManagedSandboxOnly Paperclip refuses a host-folder workspace;
+	# a git repository by file URL is allowed (spike 07).
+	code=$(jcall POST "/companies/$CID/projects" "{\"name\":\"$name-$(date +%s)\",\"status\":\"in_progress\",\"workspace\":{\"name\":\"$name\",\"sourceType\":\"git_repo\",\"repoUrl\":\"file://$repo\",\"isPrimary\":true}}")
+	NP_PRJ=$(jq -r '.id // empty' "$RAW/resp.json")
+	NP_WS=$(jq -r '(.workspaces // [])[0].id // .primaryWorkspace.id // empty' "$RAW/resp.json")
+	info "project-$name" "POST projects -> $code project=${NP_PRJ:-none} workspace=${NP_WS:-none}"
+	[[ -n $NP_PRJ ]] || die "could not create the Paperclip project $name: $(resp_brief)"
 }
 
 setup_repo() {
-	local code
-	crx sh -c 'set -e; rm -rf "$1"; mkdir -p "$1/.s05"; git init -q -b main "$1"' sh "$REPO"
-	crx sh -c 'cat >"$1/.s05/run.sh" && printf "# e2e\n" >"$1/README.md"' sh "$REPO" <"$HERE/scenario.sh"
-	crx git -C "$REPO" add README.md .s05/run.sh
-	crx git -C "$REPO" -c user.name=owner -c user.email=owner@example.invalid commit -q -m "Initial commit"
-	# Under enableManagedSandboxOnly Paperclip refuses a host-folder workspace;
-	# a git repository by file URL is allowed (spike 07).
-	code=$(jcall POST "/companies/$CID/projects" "{\"name\":\"e2e-$(date +%s)\",\"status\":\"in_progress\",\"workspace\":{\"name\":\"repo-e2e\",\"sourceType\":\"git_repo\",\"repoUrl\":\"file://$REPO\",\"isPrimary\":true}}")
-	PRJ=$(jq -r '.id // empty' "$RAW/resp.json")
-	WSID=$(jq -r '(.workspaces // [])[0].id // .primaryWorkspace.id // empty' "$RAW/resp.json")
-	info project "POST projects -> $code project=${PRJ:-none} workspace=${WSID:-none}"
-	[[ -n $PRJ ]] || die "could not create the Paperclip project: $(resp_brief)"
+	new_project "$REPO" "$HERE/scenario.sh" repo-e2e
+	PRJ=$NP_PRJ WSID=$NP_WS
 	printf 'PRJ=%s\nWSID=%s\n' "$PRJ" "$WSID" >"$STATE/project.env"
 }
 
@@ -294,15 +318,66 @@ runlog() {
 		| split("\n")[]
 		| if startswith("{") then ((fromjson? | [.. | strings] | .[] | split("\n")[]) // .) else . end
 		| sub("^\\s+"; "")' "$@" 2>/dev/null |
-		grep -oE '^(scenario|ws-head|issue-get|issue-patch|env-names|bridge-me|cr-path|tenant-sock|commit|e2e-end)=.*' |
+		grep -oE '^(scenario|ws-head|issue-get|issue-patch|parent-get|parent-comment|env-names|bridge-me|cr-path|tenant-sock|commit|mcp-configs|mcp-servers|mcp-[0-9]+|e2e-end)=.*' |
 		awk -F= '!seen[$1]++ {print "kv " $0}'
 }
-kv() { grep -m1 "^kv $1=" "$RESULTS/runlog.txt" | cut -d= -f2-; }
+# kv <key> [runlog] prints a scenario value (default: the standard run's).
+kv() { grep -m1 "^kv $1=" "${2:-$RESULTS/runlog.txt}" | cut -d= -f2-; }
 
 checkout() {
 	local d
 	d=$(crx sh -c 'find /paperclip -maxdepth 10 -type d -path "*/projects/*/$1/*" -name "repo-e2e*" -prune 2>/dev/null | head -1' sh "$PRJ")
 	echo "${d:-$REPO}"
+}
+
+# audit_paperclip prints wsm's paperclip.* audit events of this project among
+# the newest 2500, one JSON object per line.
+audit_paperclip() {
+	local before=0 page i
+	for i in 1 2 3 4 5; do
+		page=$(wsmapi "/audit?limit=500$( ((before > 0)) && echo "&before=$before")")
+		jq -c --arg a "tenant:$PROJECT_ID" '.[] | select(.actor == $a and (.tool | startswith("paperclip.")))' <<<"$page"
+		before=$(jq -r 'map(.seq) | min // 0' <<<"$page")
+		((before > 1)) || break
+	done
+}
+
+# check_audit_summary <tag> <runs.json>: AUDIT-SUMMARY, the plugin's event
+# summary of a run reached wsm's hash-chained audit (ADR 0031).
+check_audit_summary() {
+	local id=$1 runs=$2 i ids found="" n extra
+	ids=$(jq -r '.[].id' "$runs")
+	for i in $(seq 1 12); do
+		audit_paperclip >"$RAW/audit-paperclip-$id.ndjson"
+		found=$(jq -r '(.args | fromjson? | .run // empty)' "$RAW/audit-paperclip-$id.ndjson" 2>/dev/null | grep -xF -f <(printf '%s\n' $ids) | sort -u | tr '\n' ' ')
+		[[ -n $found ]] && break
+		sleep 5
+	done
+	n=$(wc -l <"$RAW/audit-paperclip-$id.ndjson")
+	jq -r '.tool' "$RAW/audit-paperclip-$id.ndjson" | sort | uniq -c | tr '\n' ' ' >"$RAW/audit-tools-$id.txt"
+	# Only the summary's own keys, never Paperclip text.
+	extra=$(jq -r '.args | fromjson? | keys[] | select(IN("id","type","at","actor_type","actor","entity_type","entity","company","run","issue","agent","status") | not)' \
+		"$RAW/audit-paperclip-$id.ndjson" 2>/dev/null | sort -u | tr '\n' ' ')
+	if [[ -n $found && -z $extra ]]; then
+		res "$id" PASS "runs in the wsm audit: $found; paperclip events of this project: $n ($(cat "$RAW/audit-tools-$id.txt"))"
+	else
+		res "$id" FAIL "runs found: [${found}] of [$(tr '\n' ' ' <<<"$ids")]; extra keys: [${extra}]; paperclip events: $n ($(cat "$RAW/audit-tools-$id.txt"))"
+	fi
+}
+
+# check_mcp <id> <runlog>: what the scenario saw of Paperclip's MCP servers.
+# PASS when none of them answered from inside the sandbox: a sandbox has no
+# path to the control room (invariant 13). The lines go into INFO for ADR 0031.
+check_mcp() {
+	local id=$1 f=$2 lines answered
+	lines=$(grep -oE '^kv mcp-[0-9]+=.*' "$f" | cut -c4- | tr '\n' ';')
+	info "$id-servers" "configs=$(kv mcp-configs "$f") servers=$(kv mcp-servers "$f") ${lines:-none}"
+	answered=$(grep -E '^kv mcp-[0-9]+=.* status-' "$f" | cut -c4- | tr '\n' ';')
+	if [[ -n $(kv mcp-servers "$f") && -z $answered ]]; then
+		res "$id" PASS "no MCP server of the run answered from the sandbox (servers=$(kv mcp-servers "$f")): ${lines:-none}"
+	else
+		res "$id" FAIL "answered: [${answered}] servers=$(kv mcp-servers "$f")"
+	fi
 }
 
 phase_run() {
@@ -395,6 +470,9 @@ phase_run() {
 	else
 		res LEASES FAIL "acquired=$(wc -w <<<"$acq") without release: [$missing] left: [$left]"
 	fi
+
+	check_audit_summary AUDIT-SUMMARY "$RAW/runs.json"
+	check_mcp MCP-GW "$RESULTS/runlog.txt"
 }
 
 # ---- ws ---------------------------------------------------------------------
@@ -439,6 +517,155 @@ phase_ws() {
 	for ew in $ews; do jcall POST "/execution-workspaces/$ew/runtime-services/stop" '{}' >/dev/null; done
 }
 
+# ---- lowtrust -----------------------------------------------------------------
+
+LT_REPO=/paperclip/repos/repo-lt
+LT_POLICY='{"trustPreset":"low_trust_review","authorizationPolicy":{"trustBoundary":{"mode":"low_trust_review","projectIds":[$prj]}}}'
+
+# lt_agent <name> <inline key: true|false> creates a low-trust agent on the
+# low-trust project and sets LTA. Paperclip may refuse the inline key at
+# creation; then LTA is empty and LT_CREATE holds the answer.
+lt_agent() {
+	local name=$1 inline=$2 eid code tp
+	eid=$(wsm_env_id)
+	jq -n --arg env "$eid" --arg prj "$LT_PRJ" --arg name "$name" --argjson inline "$inline" '{name:$name, adapterType:"claude_local", runner:"legacy",
+		permissions:{trustPreset:"low_trust_review", authorizationPolicy:{trustBoundary:{mode:"low_trust_review", projectIds:[$prj]}}},
+		adapterConfig:{command:"claude", engine:"cli", dangerouslySkipPermissions:true, timeoutSec:600, maxTurnsPerRun:10,
+			env:({ANTHROPIC_BASE_URL:"http://127.0.0.1:8787/anthropic", DISABLE_TELEMETRY:"1", DISABLE_ERROR_REPORTING:"1",
+				CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1", DISABLE_AUTOUPDATER:"1"}
+				+ (if $inline then {ANTHROPIC_API_KEY:"mock-key"} else {} end))}}
+		+ (if $env == "" then {} else {defaultEnvironmentId:$env} end)' >"$RAW/lt-agent.json"
+	code=$(call POST "/companies/$CID/agents" "$RAW/lt-agent.json")
+	LTA=$(jq -r '.id // empty' "$RAW/resp.json")
+	LT_CREATE="$code $(resp_brief 200)"
+	if [[ -z $LTA ]]; then
+		info "lt-agent-$name" "POST agents -> $LT_CREATE"
+		return 0
+	fi
+	tp=$(jq -r '.permissions.trustPreset // "none"' "$RAW/resp.json")
+	if [[ $tp != low_trust_review ]]; then
+		code=$(jcall PATCH "/agents/$LTA/permissions" "$(jq -nc --arg prj "$LT_PRJ" "{canCreateAgents:false, canAssignTasks:false} + $LT_POLICY")")
+		tp="patched $code $(jq -r '.permissions.trustPreset // "none"' "$RAW/resp.json")"
+	fi
+	info "lt-agent-$name" "POST agents -> ${LT_CREATE:0:3} id=$LTA trustPreset=$tp"
+	wait_agent "$LTA"
+}
+
+# lt_issue <agent> <title> [parent]: creates an issue on the low-trust
+# project, waits until its runs are quiet and writes $RAW/runs-<agent>.json;
+# sets LT_ISSUE and LT_STATUS.
+lt_issue() {
+	local aid=$1 title=$2 parent=${3:-} code i r last="" stable=0 t0
+	code=$(jcall POST "/companies/$CID/issues" "$(jq -nc --arg p "$LT_PRJ" --arg a "$aid" --arg t "$title" --arg parent "$parent" \
+		'{title:$t, description:"Run the scenario script .s05/run.sh.", status:"todo", projectId:$p, assigneeAgentId:$a}
+		+ (if $parent == "" then {} else {parentId:$parent} end)')")
+	LT_ISSUE=$(jq -r '.id // empty' "$RAW/resp.json")
+	info "lt-issue-${aid:0:8}" "POST issues -> $code $( [[ -z $LT_ISSUE ]] && resp_brief 200)"
+	t0=$(date +%s)
+	for i in $(seq 1 120); do
+		pc -sS "$API/companies/$CID/heartbeat-runs?agentId=$aid" |
+			jq -c '(if type=="array" then . else (.items // .runs // .data // []) end)' >"$RAW/runs-$aid.json"
+		r=$(jq -r 'map(.status) | join(",")' "$RAW/runs-$aid.json")
+		[[ $r != "$last" ]] && log "lt runs ${aid:0:8} [$r] after $(($(date +%s) - t0))s" && last=$r
+		if ! grep -qE "$ACTIVE" <<<"$r" && { [[ -n $r ]] || ((i >= 24)); }; then
+			stable=$((stable + 1))
+			((stable >= 3)) && break
+		else
+			stable=0
+		fi
+		sleep 5
+	done
+	LT_STATUS=$(pc -sS "$API/issues/$LT_ISSUE" | jq -r '.status // "unknown"')
+	for r in $(jq -r '.[].id' "$RAW/runs-$aid.json"); do
+		pc -sS "$API/heartbeat-runs/$r/log?offset=0&limitBytes=8000000" >"$RAW/log-lt-$r.json"
+	done
+}
+
+phase_lowtrust() {
+	local code parent t0 runlog_lt acq rel s missing="" left i errs ok_run lta_b
+	load_run
+	PRJ=
+	[[ -f $STATE/project.env ]] && source "$STATE/project.env"
+	[[ -n $PRJ ]] || setup_repo
+	log "lowtrust: setup"
+	code=$(call GET /instance/settings/experimental)
+	info lt-setting "GET experimental -> $code enableIsolatedWorkspaces=$(jq -r '.enableIsolatedWorkspaces // "absent"' "$RAW/resp.json" 2>/dev/null)"
+	# The parent issue lies in the standard project, outside the boundary.
+	code=$(jcall POST "/companies/$CID/issues" "$(jq -nc --arg p "$PRJ" '{title:"[e2e] low-trust parent", description:"Outside the low-trust boundary.", status:"backlog", projectId:$p}')")
+	parent=$(jq -r '.id // empty' "$RAW/resp.json")
+	info lt-parent "POST issues -> $code parent=${parent:-none}"
+	[[ -n $parent ]] || die "could not create the parent issue: $(resp_brief)"
+	new_project "$LT_REPO" "$HERE/scenario-lowtrust.sh" repo-lt "$parent"
+	LT_PRJ=$NP_PRJ
+	printf 'LT_PRJ=%s\nLT_PARENT=%s\n' "$LT_PRJ" "$parent" >"$STATE/lt.env"
+	T_LT=$(date +%s)
+
+	# The low-trust run.
+	lt_agent e2e-lowtrust false
+	[[ -n $LTA ]] || die "could not create the low-trust agent: $LT_CREATE"
+	log "lowtrust: run"
+	lt_issue "$LTA" "[e2e] low-trust scenario $(date +%s)" "$parent"
+	usage lowtrust
+	jq -r 'sort_by(.createdAt // .startedAt // "") | .[] | [.id, .status, (.invocationSource // ""), (.startedAt // ""), (.finishedAt // ""), ((.error // "") | tostring | .[0:240])] | @tsv' \
+		"$RAW/runs-$LTA.json" >"$RESULTS/runs-lt.tsv"
+	runlog_lt=$RESULTS/runlog-lt.txt
+	runlog "$RAW"/log-lt-*.json >"$runlog_lt"
+	journalctl --no-pager -o cat _UID="$CRUID" --since "@$T_LT" >"$RAW/cr-lt.log" 2>&1
+	grep -oP 'wsm (lease|duplex|exec|realize|archive|prepare|sync)[^\x1b]{0,300}' "$RAW/cr-lt.log" >"$RESULTS/plugin-log-lt.txt"
+	ok_run=$(jq -r 'any(.[]; .status == "succeeded")' "$RAW/runs-$LTA.json")
+	if [[ $ok_run == true && $LT_STATUS == done && $(kv scenario "$runlog_lt") == lowtrust && $(kv issue-get "$runlog_lt") == 200 &&
+		$(kv cr-path "$runlog_lt") == absent && $(kv tenant-sock "$runlog_lt") == absent ]] && grep -q 'wsm lease acquire' "$RESULTS/plugin-log-lt.txt"; then
+		res LT-RUN PASS "low-trust run succeeded in a wsm sandbox, issue done, issue-get=200, cr-path=absent tenant-sock=absent"
+	else
+		res LT-RUN FAIL "runs=$(cut -f2 "$RESULTS/runs-lt.tsv" | tr '\n' ',') issue=$LT_STATUS scenario=$(kv scenario "$runlog_lt") issue-get=$(kv issue-get "$runlog_lt") leases=$(grep -c 'wsm lease acquire' "$RESULTS/plugin-log-lt.txt") errors: $(cut -f6 "$RESULTS/runs-lt.tsv" | tr '\n' ' ' | cut -c1-300)"
+	fi
+	if [[ $(kv issue-get "$runlog_lt") == 200 && -n $(kv parent-get "$runlog_lt") && $(kv parent-get "$runlog_lt") != 200 && $(kv parent-comment "$runlog_lt") != 2* && -n $(kv parent-comment "$runlog_lt") ]]; then
+		res LT-BOUNDARY PASS "own issue -> 200; parent outside the boundary: get -> $(kv parent-get "$runlog_lt"), comment -> $(kv parent-comment "$runlog_lt")"
+	else
+		res LT-BOUNDARY FAIL "own issue -> $(kv issue-get "$runlog_lt"); parent get -> $(kv parent-get "$runlog_lt"), comment -> $(kv parent-comment "$runlog_lt")"
+	fi
+	check_audit_summary LT-AUDIT "$RAW/runs-$LTA.json"
+	check_mcp LT-MCP "$runlog_lt"
+
+	# An inline key-like env value must stop a low-trust run.
+	log "lowtrust: inline key"
+	lt_agent e2e-lowtrust-inline true
+	if [[ -z $LTA ]]; then
+		if grep -qi 'low_trust\|sensitive\|inline' <<<"$LT_CREATE"; then
+			res LT-INLINE PASS "refused when the agent was created: $LT_CREATE"
+		else
+			res LT-INLINE FAIL "agent creation failed for another reason: $LT_CREATE"
+		fi
+	else
+		lta_b=$LTA
+		lt_issue "$lta_b" "[e2e] low-trust inline key $(date +%s)"
+		errs=$(jq -r '.[] | ((.error // "") | tostring) + " " + ((.errorCode // "") | tostring)' "$RAW/runs-$lta_b.json" | tr '\n' ' ' | cut -c1-400)
+		errs+=" $(pc -sS "$API/issues/$LT_ISSUE/comments" | jq -r '(if type=="array" then . else (.items // .data // []) end) | .[].body // empty' 2>/dev/null | grep -oi '[^.]*inline sensitive[^.]*' | head -2 | tr '\n' ' ')"
+		if [[ $(jq -r 'any(.[]; .status == "succeeded")' "$RAW/runs-$lta_b.json") != true ]] && grep -qi 'low_trust_inline_sensitive_env_denied\|inline sensitive' <<<"$errs"; then
+			res LT-INLINE PASS "no run succeeded; runs=$(jq -r 'map(.status) | join(",")' "$RAW/runs-$lta_b.json") issue=$LT_STATUS: ${errs:0:300}"
+		else
+			res LT-INLINE FAIL "runs=$(jq -r 'map(.status) | join(",")' "$RAW/runs-$lta_b.json") issue=$LT_STATUS errors: ${errs:0:300}"
+		fi
+		[[ $LT_STATUS == done ]] || jcall PATCH "/issues/$LT_ISSUE" '{"status":"cancelled"}' >/dev/null
+	fi
+
+	# LT-LEASES: every lease since the phase started is released.
+	for i in $(seq 1 24); do
+		left=$(wsmapi /sandboxes | jq -r --arg p "$SLUG" '[.[] | select(.project==$p) | .slug] | join(" ")')
+		[[ -z $left ]] && break
+		sleep 5
+	done
+	journalctl --no-pager -o cat _UID="$CRUID" --since "@$T_LT" 2>&1 | grep -oP 'wsm (lease|duplex|exec|realize|archive|prepare|sync)[^\x1b]{0,300}' >"$RESULTS/plugin-log-lt.txt"
+	acq=$(grep -oP 'wsm lease acquire sandbox=\K\S+' "$RESULTS/plugin-log-lt.txt" | sort -u)
+	rel=$(grep -oP 'wsm lease \S+ sandbox=\K\S+(?= result=)' "$RESULTS/plugin-log-lt.txt" | sort -u)
+	for s in $acq; do grep -qxF "$s" <<<"$rel" || missing+="$s "; done
+	if [[ -n $acq && -z $missing && -z $left ]]; then
+		res LT-LEASES PASS "acquired $(wc -w <<<"$acq") in the low-trust phase, all released; no tenant sandbox left"
+	else
+		res LT-LEASES FAIL "acquired=$(wc -w <<<"$acq") without release: [$missing] left: [$left]"
+	fi
+}
+
 # ---- collect ----------------------------------------------------------------
 
 phase_collect() {
@@ -474,6 +701,7 @@ case ${1:-} in
 setup) phase_setup ;;
 run) phase_run ;;
 ws) phase_ws ;;
+lowtrust) phase_lowtrust ;;
 collect) phase_collect ;;
 all)
 	# collect always runs, so a failed run still gets its usage and scrub.
@@ -481,9 +709,10 @@ all)
 	phase_setup
 	phase_run
 	phase_ws
+	phase_lowtrust
 	;;
 *)
-	echo "usage: run.sh setup|run|ws|collect|all" >&2
+	echo "usage: run.sh setup|run|ws|lowtrust|collect|all" >&2
 	exit 2
 	;;
 esac
