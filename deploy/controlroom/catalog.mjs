@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 const [root, key, pluginKey, directory] = process.argv.slice(2);
 if (!root || !key || !pluginKey || !directory) {
@@ -44,6 +45,13 @@ function walk(dir, relative = "") {
 walk(bundle);
 if (inventory.length === 0) throw new Error("bundle is empty");
 const pkg = JSON.parse(fs.readFileSync(path.join(bundle, "package.json"), "utf8"));
+// Paperclip looks the bundle up by its manifest's id; a catalog entry under
+// another plugin key leaves the plugin "absent or not selected" at boot, and
+// with it the managed sandbox environment.
+const { default: manifest } = await import(pathToFileURL(path.resolve(bundle, pkg.paperclipPlugin?.manifest ?? "")).href);
+if (manifest?.id !== pluginKey || manifest?.version !== pkg.version) {
+  throw new Error(`manifest ${manifest?.id}@${manifest?.version} does not match catalog ${pluginKey}@${pkg.version}`);
+}
 const digest = hash(JSON.stringify(inventory));
 const catalog = { schemaVersion: 1, plugins: [{ key, pluginKey, version: pkg.version, directory, digest }] };
 fs.writeFileSync(path.join(root, "catalog.json"), `${JSON.stringify(catalog, null, 2)}\n`);
