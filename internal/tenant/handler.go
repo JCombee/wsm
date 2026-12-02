@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -36,6 +37,7 @@ const (
 	routeExec    = "exec"
 	routeArchive = "archive"
 	routeCode    = "code"
+	routeEvents  = "events"
 	routeUnknown = "unknown"
 )
 
@@ -115,6 +117,9 @@ type handler struct {
 	crUID     uint32
 	execs     atomic.Int32
 	codes     atomic.Int32
+	// evMu guards evLog, the events route's rate window and seen IDs.
+	evMu  sync.Mutex
+	evLog eventLog
 }
 
 // auditArgs is what an audit event keeps of a request. Its keys avoid the
@@ -129,6 +134,7 @@ type auditArgs struct {
 	Exec    *execAudit     `json:"exec,omitempty"`
 	Archive *archiveAudit  `json:"archive,omitempty"`
 	Branch  string         `json:"branch,omitempty"`
+	Events  *eventsAudit   `json:"events,omitempty"`
 }
 
 // reqCtx carries one request and makes sure its decision is audited
@@ -257,6 +263,8 @@ func parseRoute(method, path string) (route, id string, status int) {
 		return want(routeWhoami, http.MethodGet)
 	case len(parts) == 2 && parts[0] == "code" && parts[1] == "bundle":
 		return want(routeCode, http.MethodGet)
+	case len(parts) == 1 && parts[0] == "events":
+		return want(routeEvents, http.MethodPost)
 	case len(parts) == 1 && parts[0] == "sandboxes":
 		switch method {
 		case http.MethodGet:
@@ -342,6 +350,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.archive(rc, id)
 	case routeCode:
 		h.code(rc, branch)
+	case routeEvents:
+		h.events(rc)
 	}
 }
 

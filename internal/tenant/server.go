@@ -78,6 +78,8 @@ type Server struct {
 	ArchiveLimits ArchiveLimits
 	// Code serves the code route; nil means it answers 404 (ADR 0029).
 	Code CodeSource
+	// Now is the clock of the events route's rate limit; time.Now when nil.
+	Now func() time.Time
 
 	mu      sync.Mutex
 	tenants map[string]*tenantSocket // by project ID
