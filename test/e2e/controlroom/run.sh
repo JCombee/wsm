@@ -346,7 +346,10 @@ phase_run() {
 		pc -sS "$API/heartbeat-runs/$r/log?offset=0&limitBytes=8000000" >"$RAW/log-$r.json"
 	done
 	runlog "$RAW"/log-*.json >"$RESULTS/runlog.txt"
-	cr logs --since "$(date -u -d "@$T_START" +%Y-%m-%dT%H:%M:%SZ)" "$CTR" >"$RAW/cr.log" 2>&1
+	# The pod's containers log to journald (Quadlet's default), which
+	# podman logs cannot read as the control room's user; root reads the
+	# journal of its UID instead.
+	journalctl --no-pager -o cat _UID="$CRUID" --since "@$T_START" >"$RAW/cr.log" 2>&1
 	grep -oP 'wsm (lease|duplex|exec|realize|archive|prepare|sync)[^\x1b]{0,300}' "$RAW/cr.log" >"$RESULTS/plugin-log.txt"
 	info run-duration "issue to quiet: $(($(date +%s) - T_START))s; runs: $(awk -F'\t' '{printf "%s/%s ", $2, $3}' "$RESULTS/runs.tsv")"
 
@@ -443,7 +446,7 @@ phase_collect() {
 	load_cr
 	usage collect
 	cr ps -a --format '{{.Names}} {{.Status}}' >"$RESULTS/pod-ps.txt" 2>&1
-	cr logs "$CTR" 2>&1 | grep -oP 'wsm (lease|duplex|exec|realize|archive)[^\x1b]{0,300}' | tail -200 >"$RESULTS/plugin-log-all.txt"
+	journalctl --no-pager -o cat _UID="$CRUID" 2>&1 | grep -oP 'wsm (lease|duplex|exec|realize|archive)[^\x1b]{0,300}' | tail -200 >"$RESULTS/plugin-log-all.txt"
 	df -h / /var/tmp /home >"$RESULTS/df.txt" 2>&1
 	# Scrub: no secret value may leave the VM in results/.
 	cat "$STATE/token" "$STATE/denied-value" 2>/dev/null | sed '/^$/d' >"$STATE/secret-values"
