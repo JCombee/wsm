@@ -376,6 +376,7 @@ func TestCustodyCodeRoute(t *testing.T) {
 	}
 
 	// Project A has no repository.
+	who = tenant.Whoami{}
 	r = tf.a.call(ctx, t, "GET", "whoami", "")
 	if r.Status != 200 || json.Unmarshal([]byte(r.Body), &who) != nil || who.BaseBranch != "" {
 		t.Errorf("whoami of a project without a repository: %d %s", r.Status, r.Body)

@@ -323,8 +323,9 @@ func TestControlRoomPod(t *testing.T) {
 	}
 
 	// NO-CREDS (invariant 15): no SSH key, git credential or forge token
-	// in the control room.
-	if out, err := pc("sh", "-c", `grep -rlsE 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY' /paperclip /home /root /tmp /etc/ssh 2>/dev/null | grep -v '^/etc/ssh/ssh_host_';
+	// in the control room. A key file has the PEM line on its own; code
+	// that merely names the format (tsx's compile cache) does not count.
+	if out, err := pc("sh", "-c", `grep -rnsE '^-----BEGIN (OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----' /paperclip /home /root /tmp /etc/ssh 2>/dev/null | grep -v '^/etc/ssh/ssh_host_';
 		env | grep -iE '^(GH_TOKEN|GITHUB_TOKEN|GITLAB_TOKEN|GIT_ASKPASS|SSH_ASKPASS|SSH_AUTH_SOCK)=' | cut -d= -f1;
 		git config --system --get-regexp '^credential' 2>/dev/null; git config --global --get-regexp '^credential' 2>/dev/null; true`); err != nil || strings.TrimSpace(out) != "" {
 		t.Errorf("credentials in the control room: %v: %s", err, out)
