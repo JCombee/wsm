@@ -256,12 +256,15 @@ func TestGitEnvironment(t *testing.T) {
 				env[k] = v
 			}
 		}
-		if len(args) < 5 || strings.Join(args[:4], " ") != "-c core.hooksPath=/dev/null -c core.fsmonitor=false" {
+		n := len(gitConfig)
+		if len(args) <= n || strings.Join(args[:n], " ") != strings.Join(gitConfig, " ") ||
+			!strings.HasPrefix(strings.Join(args[:4], " "), "-c core.hooksPath=/dev/null -c core.fsmonitor=false") {
 			t.Errorf("%s: args %q do not start with the hook and fsmonitor options", name, args)
 		}
 		want := map[string]string{
 			"PATH":                "/usr/bin:/bin",
 			"HOME":                m.home,
+			"LC_ALL":              "C",
 			"GIT_ALLOW_PROTOCOL":  m.protocols,
 			"GIT_TERMINAL_PROMPT": "0",
 			"GIT_CONFIG_NOSYSTEM": "1",
@@ -286,7 +289,7 @@ func TestGitEnvironment(t *testing.T) {
 			if env["GIT_SSH_COMMAND"] != "false" {
 				t.Errorf("bundle: GIT_SSH_COMMAND=%q, want false", env["GIT_SSH_COMMAND"])
 			}
-			if got := strings.Join(args[4:], " "); got != "--git-dir="+filepath.Join(m.dir, testProject+".git")+" bundle create - refs/heads/main" {
+			if got := strings.Join(args[n:], " "); got != "--git-dir="+filepath.Join(m.dir, testProject+".git")+" bundle create - refs/heads/main" {
 				t.Errorf("bundle args %q", got)
 			}
 			continue

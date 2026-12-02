@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -30,9 +31,16 @@ const CommandTimeout = 10 * time.Minute
 // partly from the remote and is untrusted (ADR 0008, point 7).
 const maxErrorTail = 4 << 10
 
-// gitConfig disables hooks and fsmonitor for every git command, so nothing
-// in a mirror can make git run a program (CLAUDE.md invariant 3).
-var gitConfig = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
+// gitConfig disables hooks, fsmonitor, automatic maintenance and credential
+// helpers for every git command, so nothing in a mirror can make git run a
+// program (CLAUDE.md invariant 3).
+var gitConfig = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+	"-c", "gc.auto=0",
+	"-c", "maintenance.auto=false",
+	"-c", "credential.helper=",
+}
 
 // safePath matches the paths that go into GIT_SSH_COMMAND, which git runs
 // through sh. Only paths wsm derives itself pass.
@@ -60,6 +68,11 @@ type Mirrors struct {
 	protocols string
 	// validURL checks a URL once more before git sees it.
 	validURL func(string) error
+
+	// mu guards locks. locks serializes all work on one project's
+	// mirror: seeding, code bundles and push requests (ADR 0029).
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
 }
 
 // NewMirrors returns the mirrors in dir, which it creates with mode 0700.
@@ -77,13 +90,31 @@ func NewMirrors(dir, home, git string) (*Mirrors, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("mirrors: %w", err)
 	}
-	stale, _ := filepath.Glob(filepath.Join(dir, "key-*"))
+	var stale []string
+	for _, prefix := range []string{"key-", "incoming-", "quarantine-", "code-"} {
+		found, _ := filepath.Glob(filepath.Join(dir, prefix+"*"))
+		stale = append(stale, found...)
+	}
 	for _, d := range stale {
 		if err := os.RemoveAll(d); err != nil {
 			return nil, fmt.Errorf("mirrors: remove stale key: %w", err)
 		}
 	}
-	return &Mirrors{dir: dir, home: home, git: git, protocols: "ssh", validURL: ValidRepoURL}, nil
+	return &Mirrors{dir: dir, home: home, git: git, protocols: "ssh", validURL: ValidRepoURL,
+		locks: map[string]*sync.Mutex{}}, nil
+}
+
+// lock takes the lock of a project's mirror and returns its release.
+func (m *Mirrors) lock(projectID string) func() {
+	m.mu.Lock()
+	l := m.locks[projectID]
+	if l == nil {
+		l = &sync.Mutex{}
+		m.locks[projectID] = l
+	}
+	m.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 func (m *Mirrors) paths(projectID string) (mirror, knownHosts string, err error) {
@@ -105,6 +136,7 @@ func (m *Mirrors) env(sshCommand string) []string {
 	return []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + m.home,
+		"LC_ALL=C",
 		"GIT_ALLOW_PROTOCOL=" + m.protocols,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
@@ -157,12 +189,17 @@ func (m *Mirrors) withKey(key []byte, fn func(keyFile string) error) error {
 // stdout goes to out when it is not nil. The error quotes at most the last
 // 4 KiB of stderr, sanitized.
 func (m *Mirrors) run(ctx context.Context, dir string, env []string, out io.Writer, args ...string) error {
+	return m.runInput(ctx, dir, env, nil, out, args...)
+}
+
+// runInput is run with stdin.
+func (m *Mirrors) runInput(ctx context.Context, dir string, env []string, in io.Reader, out io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, CommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.git, append(append([]string{}, gitConfig...), args...)...)
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.Stdin = nil
+	cmd.Stdin = in
 	cmd.Stdout = out
 	errOut := &tail{max: maxErrorTail}
 	cmd.Stderr = errOut
@@ -189,6 +226,15 @@ func subcommand(args []string) string {
 // Update brings a project's mirror up to date with its origin: a clone
 // --mirror the first time, a fetch --prune afterwards.
 func (m *Mirrors) Update(ctx context.Context, r Repo) error {
+	if !idPattern.MatchString(r.ProjectID) {
+		return fmt.Errorf("mirror: invalid project id %q", r.ProjectID)
+	}
+	defer m.lock(r.ProjectID)()
+	return m.update(ctx, r)
+}
+
+// update is Update with the project's lock held.
+func (m *Mirrors) update(ctx context.Context, r Repo) error {
 	mirror, knownHosts, err := m.paths(r.ProjectID)
 	if err != nil {
 		return err
@@ -242,6 +288,7 @@ func (m *Mirrors) Bundle(ctx context.Context, projectID, branch string, w io.Wri
 	if err := ValidBranch(branch); err != nil {
 		return err
 	}
+	defer m.lock(projectID)()
 	env := m.env("false")
 	return m.run(ctx, mirror, env, w, "--git-dir="+mirror, "bundle", "create", "-", "refs/heads/"+branch)
 }
@@ -253,6 +300,7 @@ func (m *Mirrors) Remove(projectID string) error {
 	if err != nil {
 		return err
 	}
+	defer m.lock(projectID)()
 	if err := os.RemoveAll(mirror + ".new"); err != nil {
 		return fmt.Errorf("remove mirror: %w", err)
 	}
