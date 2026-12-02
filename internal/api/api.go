@@ -176,7 +176,9 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("POST /v1/projects/{project}/image", s.projectImage)
 	mux.HandleFunc("GET /v1/projects/{project}/key", s.deployKey)
 	mux.HandleFunc("GET /v1/projects/{project}/custody", s.getCustody)
-	mux.HandleFunc("PUT /v1/projects/{project}/custody", s.setCustody)
+	mux.HandleFunc("PUT /v1/projects/{project}/custody", func(w http.ResponseWriter, r *http.Request) {
+		s.setCustody(w, r, origin)
+	})
 	mux.HandleFunc("GET /v1/projects/{project}/pushes", s.listPushes)
 	mux.HandleFunc("GET /v1/projects/{project}/pushes/{id}/diff", s.pushDiff)
 	mux.HandleFunc("POST /v1/projects/{project}/pushes/{id}/approve", func(w http.ResponseWriter, r *http.Request) {

@@ -85,6 +85,24 @@ func TestCodeRoute(t *testing.T) {
 		t.Fatalf("refused requests reached the source: %v", fc.projects)
 	}
 
+	// The concurrency caps: code bundles per control room, and execs.
+	e.h.codes.Store(MaxCodeBundles)
+	if w := e.call(crUID, "GET", "/v1/tenant/code/bundle?branch=main", ""); w.Code != http.StatusTooManyRequests {
+		t.Errorf("code cap: %d", w.Code)
+	}
+	e.h.codes.Store(0)
+	e.h.execs.Store(int32(e.s.maxExecs()))
+	if w := e.call(crUID, "GET", "/v1/tenant/code/bundle?branch=main", ""); w.Code != http.StatusTooManyRequests {
+		t.Errorf("exec cap: %d", w.Code)
+	}
+	e.h.execs.Store(0)
+	if len(fc.projects) != 1 {
+		t.Fatalf("capped requests reached the source: %v", fc.projects)
+	}
+	if w := e.call(crUID, "GET", "/v1/tenant/code/bundle?branch=main", ""); w.Code != http.StatusOK || e.h.codes.Load() != 0 || e.h.execs.Load() != 0 {
+		t.Errorf("after the caps: %d codes=%d execs=%d", w.Code, e.h.codes.Load(), e.h.execs.Load())
+	}
+
 	// Errors before the first byte get a status; a missing branch is 404.
 	fc.body, fc.err = "", custody.ErrNoBranch
 	if w := e.call(crUID, "GET", "/v1/tenant/code/bundle?branch=nope", ""); w.Code != http.StatusNotFound {

@@ -30,6 +30,11 @@ func codeBranch(rawQuery string) (string, bool) {
 	return b, gitmgr.ValidBranch(b) == nil
 }
 
+// MaxCodeBundles caps the concurrent code bundles of one control room.
+// Each holds a temporary file of up to 512 MiB on the host until its
+// client has read it; each also counts as an exec.
+const MaxCodeBundles = 2
+
 // countingWriter counts what reaches the client.
 type countingWriter struct {
 	w io.Writer
@@ -50,6 +55,18 @@ func (h *handler) code(rc *reqCtx, branch string) {
 		rc.deny(http.StatusNotFound, "code bundles are not available")
 		return
 	}
+	if n := h.codes.Add(1); n > MaxCodeBundles {
+		h.codes.Add(-1)
+		rc.deny(http.StatusTooManyRequests, "too many concurrent code bundles")
+		return
+	}
+	defer h.codes.Add(-1)
+	if n := h.execs.Add(1); int(n) > h.s.maxExecs() {
+		h.execs.Add(-1)
+		rc.deny(http.StatusTooManyRequests, "too many concurrent execs")
+		return
+	}
+	defer h.execs.Add(-1)
 	if !rc.allow() {
 		return
 	}

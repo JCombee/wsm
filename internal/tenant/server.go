@@ -70,8 +70,8 @@ type Server struct {
 	FDStore FDStore
 	// ReadyTimeout bounds the wait for a new sandbox to accept execs.
 	ReadyTimeout time.Duration
-	// MaxExecs caps the concurrent execs per control room; an archive
-	// counts as one.
+	// MaxExecs caps the concurrent execs per control room; an archive and
+	// a code bundle count as one.
 	MaxExecs int
 	// ArchiveLimits bound an archive from a sandbox; DefaultArchiveLimits
 	// when zero.

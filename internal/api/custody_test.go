@@ -45,6 +45,16 @@ func TestCustodyRoutes(t *testing.T) {
 	if _, err := c.SetCustody(ctx, "app", SetCustodyRequest{CommitterName: "a<b", CommitterEmail: "x@y"}); err == nil {
 		t.Fatal("bad committer accepted")
 	}
+	if _, err := c.SetCustody(ctx, "app", SetCustodyRequest{CommitterName: "a", CommitterEmail: "x@y", Sensitive: []string{}}); err != nil {
+		// An empty JSON list is dropped by omitempty and keeps the list.
+		t.Fatalf("empty list: %v", err)
+	}
+	if cu, _ := c.Custody(ctx, "app"); strings.Join(cu.Sensitive, ",") != "deploy/**" {
+		t.Fatalf("list after an empty request: %v", cu.Sensitive)
+	}
+	if _, err := c.SetCustody(ctx, "app", SetCustodyRequest{CommitterName: "Owner", CommitterEmail: "o@example.invalid"}); err != nil {
+		t.Fatal(err)
+	}
 	if list, err := c.Pushes(ctx, "app"); err != nil || len(list) != 0 {
 		t.Fatalf("pushes: %v %v", list, err)
 	}
@@ -65,6 +75,21 @@ func TestCustodyRoutes(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("dashboard approve: %d", resp.StatusCode)
+	}
+	// Nor change the custody setup, which could empty the sensitive paths.
+	put, _ := http.NewRequest(http.MethodPut, dash.URL+"/v1/projects/app/custody",
+		strings.NewReader(`{"committer_name":"x","committer_email":"x@y","default_sensitive":true}`))
+	put.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("dashboard custody change: %d", resp.StatusCode)
+	}
+	if got, _ := c.Custody(ctx, "app"); got.Default || got.CommitterEmail != "o@example.invalid" {
+		t.Fatalf("custody changed from the dashboard: %+v", got)
 	}
 }
 

@@ -417,7 +417,22 @@ func TestCustomSensitivePaths(t *testing.T) {
 	if r := f.push(f.sbA); r.State != db.PushReview {
 		t.Fatalf("secrets/x: %+v", r)
 	}
+	// Changing only the committer keeps the custom list.
+	if _, err := f.svc.Configure(ctx, f.p, Setup{CommitterName: "Owner", CommitterEmail: "other@example.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := f.store.ProjectCustody(ctx, f.p.ID); strings.Join(c.Sensitive, ",") != "secrets/**" {
+		t.Fatalf("committer change dropped the list: %v", c.Sensitive)
+	}
+	if _, err := f.svc.Configure(ctx, f.p, Setup{CommitterName: "Owner", CommitterEmail: "owner@example.invalid", DefaultSensitive: true}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := f.store.ProjectCustody(ctx, f.p.ID); c.Sensitive != nil {
+		t.Fatalf("default list not restored: %v", c.Sensitive)
+	}
 	for _, bad := range []Setup{
+		{CommitterName: "a", CommitterEmail: "x@y", Sensitive: []string{}},
+		{CommitterName: "a", CommitterEmail: "x@y", Sensitive: []string{"x"}, DefaultSensitive: true},
 		{CommitterName: "a<b", CommitterEmail: "x@y"},
 		{CommitterName: "a", CommitterEmail: "x y"},
 		{CommitterName: "a", CommitterEmail: "x@y", Sensitive: []string{"../x"}},

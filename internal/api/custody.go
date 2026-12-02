@@ -29,12 +29,13 @@ type Custody struct {
 	Default   bool     `json:"default"`
 }
 
-// SetCustodyRequest is the body of PUT /v1/projects/{project}/custody. A
-// nil Sensitive means wsm's default list.
+// SetCustodyRequest is the body of PUT /v1/projects/{project}/custody.
+// Without sensitive and default_sensitive the project keeps its list.
 type SetCustodyRequest struct {
-	CommitterName  string   `json:"committer_name"`
-	CommitterEmail string   `json:"committer_email"`
-	Sensitive      []string `json:"sensitive,omitempty"`
+	CommitterName    string   `json:"committer_name"`
+	CommitterEmail   string   `json:"committer_email"`
+	Sensitive        []string `json:"sensitive,omitempty"`
+	DefaultSensitive bool     `json:"default_sensitive,omitempty"`
 }
 
 // ChangesRequest is the body of POST .../pushes/{id}/changes.
@@ -45,9 +46,10 @@ type ChangesRequest struct {
 // maxDiff caps the diff of a push request in review.
 const maxDiff = 2 << 20
 
-// errStepUp refuses an approval from the dashboard: it needs step-up with
-// the passkey, which P5b adds (ADR 0029).
-var errStepUp = errors.New("approving a push from the dashboard needs step-up, which is not available yet; use 'wsm push approve'")
+// errStepUp refuses an approval or a custody change from the dashboard:
+// both need step-up with the passkey, which P5b adds (ADR 0029). A custody
+// change could empty the sensitive paths, which is as good as an approval.
+var errStepUp = errors.New("this needs step-up, which the dashboard does not have yet; use 'wsm push approve' or 'wsm project custody'")
 
 func (s *Server) custodyProject(r *http.Request) (db.Project, error) {
 	if s.Custody == nil {
@@ -79,7 +81,11 @@ func toCustody(c db.Custody) Custody {
 	return out
 }
 
-func (s *Server) setCustody(w http.ResponseWriter, r *http.Request) {
+func (s *Server) setCustody(w http.ResponseWriter, r *http.Request, origin string) {
+	if origin != db.OriginCLI {
+		s.writeError(w, r, fmt.Errorf("%w: %v", sandbox.ErrCeiling, errStepUp))
+		return
+	}
 	p, err := s.custodyProject(r)
 	if err != nil {
 		s.writeError(w, r, err)
@@ -91,7 +97,7 @@ func (s *Server) setCustody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.Custody.Configure(r.Context(), p, custody.Setup{CommitterName: req.CommitterName,
-		CommitterEmail: req.CommitterEmail, Sensitive: req.Sensitive}); err != nil {
+		CommitterEmail: req.CommitterEmail, Sensitive: req.Sensitive, DefaultSensitive: req.DefaultSensitive}); err != nil {
 		s.writeError(w, r, custodyErr(err))
 		return
 	}

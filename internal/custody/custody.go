@@ -201,8 +201,12 @@ func signingAD(projectID string) []byte { return []byte("signing:" + projectID) 
 type Setup struct {
 	CommitterName  string
 	CommitterEmail string
-	// Sensitive replaces DefaultSensitive when it is not nil.
+	// Sensitive replaces the project's sensitive paths when it is not
+	// nil; it must then hold at least one pattern. Nil keeps them.
 	Sensitive []string
+	// DefaultSensitive goes back to DefaultSensitive; it excludes
+	// Sensitive.
+	DefaultSensitive bool
 }
 
 // Configure stores a project's committer and sensitive paths, and makes
@@ -217,17 +221,27 @@ func (s *Service) Configure(ctx context.Context, p db.Project, set Setup) (strin
 		return "", fmt.Errorf("%w: %v", db.ErrInvalid, err)
 	}
 	if set.Sensitive != nil {
-		if len(set.Sensitive) > 200 {
-			return "", fmt.Errorf("%w: more than 200 sensitive patterns", db.ErrInvalid)
+		// An empty list would leave only gitlinks for review.
+		if len(set.Sensitive) == 0 || len(set.Sensitive) > 200 {
+			return "", fmt.Errorf("%w: give 1-200 sensitive patterns, or go back to the default list", db.ErrInvalid)
+		}
+		if set.DefaultSensitive {
+			return "", fmt.Errorf("%w: sensitive patterns and the default list exclude each other", db.ErrInvalid)
 		}
 		if err := (Policy{Patterns: set.Sensitive}).Check(); err != nil {
 			return "", fmt.Errorf("%w: %v", db.ErrInvalid, err)
 		}
 	}
-	c := db.Custody{CommitterName: owner.Name, CommitterEmail: owner.Email, Sensitive: set.Sensitive}
 	cur, err := s.Store.ProjectCustody(ctx, p.ID)
 	if err != nil {
 		return "", err
+	}
+	c := db.Custody{CommitterName: owner.Name, CommitterEmail: owner.Email, Sensitive: set.Sensitive}
+	switch {
+	case set.DefaultSensitive:
+		c.Sensitive = nil
+	case set.Sensitive == nil:
+		c.Sensitive = cur.Sensitive
 	}
 	if cur.SigningKeyPub == "" {
 		k, seed, err := NewKey()

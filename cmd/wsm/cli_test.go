@@ -101,6 +101,7 @@ func TestCLIUsageErrors(t *testing.T) {
 		{"project", "custody"},
 		{"project", "custody", "app", "--name", "x"},
 		{"project", "custody", "app", "--email", "x@y"},
+		{"project", "custody", "app", "--name", "x", "--email", "x@y", "--sensitive", "a", "--default-sensitive"},
 		{"push"},
 		{"push", "list"},
 		{"push", "approve", "app"},

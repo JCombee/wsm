@@ -10,7 +10,8 @@ import (
 
 // runProjectCustody shows or sets a project's git custody (ADR 0029):
 // "project custody SLUG" or "project custody SLUG --name N --email E
-// [--sensitive PATTERN]... | --default-sensitive".
+// [--sensitive PATTERN... | --default-sensitive]". Without either, the
+// project keeps its sensitive paths.
 func runProjectCustody(e env, c *api.Client, args []string) error {
 	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
 		return usageError{"want a project"}
@@ -28,14 +29,18 @@ func runProjectCustody(e env, c *api.Client, args []string) error {
 	name := fs.String("name", "", "committer name of re-signed commits")
 	email := fs.String("email", "", "committer e-mail of re-signed commits: the owner's verified forge address")
 	var sensitive multiFlag
-	fs.Var(&sensitive, "sensitive", "a sensitive path pattern; repeat for more; replaces the default list")
+	fs.Var(&sensitive, "sensitive", "a sensitive path pattern; repeat for more; replaces the project's list")
+	defaults := fs.Bool("default-sensitive", false, "go back to wsm's default list of sensitive paths")
 	if err := fs.Parse(args[1:]); err != nil {
 		return usageError{err.Error()}
 	}
 	if fs.NArg() != 0 || *name == "" || *email == "" {
 		return usageError{"--name and --email are required"}
 	}
-	req := api.SetCustodyRequest{CommitterName: *name, CommitterEmail: *email}
+	if *defaults && len(sensitive) > 0 {
+		return usageError{"--sensitive and --default-sensitive exclude each other"}
+	}
+	req := api.SetCustodyRequest{CommitterName: *name, CommitterEmail: *email, DefaultSensitive: *defaults}
 	if len(sensitive) > 0 {
 		req.Sensitive = sensitive
 	}

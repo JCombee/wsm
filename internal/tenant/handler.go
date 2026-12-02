@@ -111,6 +111,7 @@ type handler struct {
 	projectID string
 	crUID     uint32
 	execs     atomic.Int32
+	codes     atomic.Int32
 }
 
 // auditArgs is what an audit event keeps of a request. Its keys avoid the

@@ -40,7 +40,7 @@ func commands() map[string]command {
 		"audit":       {"audit verify [--db PATH]", runAudit},
 		"auth":        {"auth enroll", runAuth},
 		"serve":       {"serve [--db PATH] [--socket PATH] [--helper-socket PATH] [--dashboard-host HOST --dashboard-addr ADDR] [--preview-domain DOMAIN --preview-addr ADDR] [--board-domain DOMAIN --board-addr ADDR] [--hook-domain DOMAIN --hook-addr ADDR]", runServe},
-		"project":     {"project create --slug SLUG (--image REF | --containerfile PATH) [--repo SSH-URL [--branch BASE]] [--name NAME] [--cpus N] [--memory SIZE] [--pids N] [--app-port PORT] | image SLUG | key SLUG | list | delete SLUG | block list SLUG | block set SLUG BLOCK --tag TAG [--tag TAG]... [--profile NAME] | block remove SLUG BLOCK | set SLUG --max-sandboxes N | custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN]...]", runProject},
+		"project":     {"project create --slug SLUG (--image REF | --containerfile PATH) [--repo SSH-URL [--branch BASE]] [--name NAME] [--cpus N] [--memory SIZE] [--pids N] [--app-port PORT] | image SLUG | key SLUG | list | delete SLUG | block list SLUG | block set SLUG BLOCK --tag TAG [--tag TAG]... [--profile NAME] | block remove SLUG BLOCK | set SLUG --max-sandboxes N | custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN... | --default-sensitive]]", runProject},
 		"push":        {"push list PROJECT | diff|approve PROJECT ID | changes PROJECT ID --comment TEXT", runPush},
 		"service":     {"service list", runService},
 		"controlroom": {"controlroom create|show|delete|start|stop|board PROJECT | list | build | provision PROJECT [--wait DURATION] | env-deny PROJECT (NAME... | --none) | egress PROJECT [--dns] (CIDR:PORT... | --none) | images PROJECT IMAGE_ID S3_IMAGE_ID", runControlRoom},
