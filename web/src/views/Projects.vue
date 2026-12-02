@@ -105,6 +105,7 @@ function gib(n: number) {
       <h2>{{ p.name }} <span class="muted mono">{{ p.slug }}</span></h2>
       <div class="row">
         <button :disabled="!!busy" @click="run(`image ${p.slug}`, () => post(`/v1/projects/${enc(p.slug)}/image`))">Rebuild image</button>
+        <button v-if="p.repo_url" @click="navigate(`/p/${enc(p.slug)}/pushes`)">Push requests</button>
         <button v-if="p.repo_url" @click="run(`key ${p.slug}`, async () => { keys[p.slug] = (await get<{ public_key: string }>(`/v1/projects/${enc(p.slug)}/key`)).public_key })">Deploy key</button>
         <button class="danger" :disabled="!!busy" @click="ask(`Delete project ${p.slug}?`) && run(`delete ${p.slug}`, () => del(`/v1/projects/${enc(p.slug)}`))">Delete</button>
       </div>

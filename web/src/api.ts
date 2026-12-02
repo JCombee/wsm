@@ -22,15 +22,21 @@ export async function status(): Promise<Status> {
   return st
 }
 
-async function call<T>(method: string, path: string, body?: unknown, prefix = '/api'): Promise<T> {
-  const headers: Record<string, string> = {}
+// csrfToken returns the session's CSRF token, for requests outside /api.
+export function csrfToken(): string {
+  return csrf
+}
+
+async function call<T>(method: string, path: string, body?: unknown, prefix = '/api', extra: Record<string, string> = {}): Promise<T> {
+  const headers: Record<string, string> = { ...extra }
   if (method !== 'GET') headers['X-WSM-CSRF'] = csrf
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const r = await fetch(prefix + path, {
     method,
     headers,
     credentials: 'same-origin',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    // A string body is sent as is: step-up binds the exact bytes.
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
   })
   if (r.status === 204) return undefined as T
   const text = await r.text()
@@ -48,6 +54,27 @@ export const get = <T>(path: string) => call<T>('GET', path)
 export const post = <T>(path: string, body?: unknown) => call<T>('POST', path, body)
 export const put = <T>(path: string, body?: unknown) => call<T>('PUT', path, body)
 export const del = <T>(path: string) => call<T>('DELETE', path)
+
+// withStepUp sends a state-changing request with a step-up token (ADR 0030).
+export const withStepUp = <T>(method: string, path: string, token: string, body?: unknown) =>
+  call<T>(method, path, body, '/api', { 'X-WSM-Step-Up': token })
+
+// getText fetches a text response, such as a diff. The caller shows it as
+// text only (invariant 11).
+export async function getText(path: string): Promise<{ text: string; truncated: boolean }> {
+  const r = await fetch('/api' + path, { credentials: 'same-origin' })
+  const text = await r.text()
+  if (!r.ok) {
+    let msg = r.statusText
+    try {
+      msg = JSON.parse(text).error ?? msg
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(r.status, msg)
+  }
+  return { text, truncated: r.headers.get('X-Wsm-Truncated') === '1' }
+}
 
 export async function logout() {
   await call('POST', '/auth/logout', undefined, '')
@@ -79,6 +106,34 @@ export interface Sandbox {
   branch?: string
   preview_url?: string
   created_at: string
+}
+
+export interface PushRequest {
+  id: string
+  sandbox: string
+  branch: string
+  repo: string
+  remote_branch: string
+  state: string
+  detail: string
+  comment?: string
+  bundle_bytes: number
+  agent_tip?: string
+  signed_tip?: string
+  commits: number
+  paths: number
+  symlinks: number
+  sensitive: string[] | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Custody {
+  committer_name?: string
+  committer_email?: string
+  signing_key?: string
+  sensitive: string[]
+  default: boolean
 }
 
 export interface Entry {
