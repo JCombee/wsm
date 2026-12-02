@@ -416,7 +416,8 @@ func TestManagerAPINotReachable(t *testing.T) {
 		}
 	}
 	// The manager's TCP listeners: the MCP server on wsm0 (ADR 0012), and
-	// the dashboard and the preview proxy on loopback (ADR 0016, 0017).
+	// the dashboard, the preview proxy and the front door's board and
+	// webhook proxies on loopback (ADR 0016, 0017, 0028).
 	out, err := run(ctx, "ss", "-Hltnp")
 	if err != nil {
 		t.Fatal(err)
@@ -434,11 +435,11 @@ func TestManagerAPINotReachable(t *testing.T) {
 		listeners = append(listeners, f[3])
 	}
 	sort.Strings(listeners)
-	if want := []string{"10.255.0.1:7443", dashAddr, previewAddr}; !slices.Equal(listeners, want) {
+	if want := []string{"10.255.0.1:7443", dashAddr, previewAddr, boardAddr, hookAddr}; !slices.Equal(listeners, want) {
 		t.Errorf("wsm TCP listeners = %v, want %v", listeners, want)
 	}
 	// Project users and sandboxes reach neither loopback listener.
-	for _, addr := range []string{dashAddr, previewAddr} {
+	for _, addr := range []string{dashAddr, previewAddr, boardAddr, hookAddr} {
 		for _, p := range []project{s.a, s.b} {
 			blockedBy(t, "loopback_blocked", p.user+" to "+addr, func() (bool, string) {
 				return probeAs(ctx, p.user, "tcp:"+addr)
