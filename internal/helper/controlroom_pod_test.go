@@ -58,6 +58,11 @@ func TestControlRoomPodRequests(t *testing.T) {
 		{"ensure with egress", ensure(all + `,"secrets":` + sec + `,"egress":[]`)},
 		{"ensure with a port", ensure(all + `,"secrets":` + sec + `,"port":20000`)},
 		{"ensure with a unit", ensure(all + `,"secrets":` + sec + `,"unit":"x"`)},
+		{"ensure with a URL as host", ensure(all + `,"secrets":` + sec + `,"hosts":{"board":"https://a.test"}`)},
+		{"ensure with a path as host", ensure(all + `,"secrets":` + sec + `,"hosts":{"hook":"/etc/passwd"}`)},
+		{"ensure with an upper-case host", ensure(all + `,"secrets":` + sec + `,"hosts":{"board":"A.test"}`)},
+		{"ensure with an unknown host field", ensure(all + `,"secrets":` + sec + `,"hosts":{"board":"a.test","env":"x"}`)},
+		{"hosts on a start request", `{"type":"start_control_room","cr_uid":60600,"hosts":{"board":"a.test"}}`},
 		{"start without cr_uid", `{"type":"start_control_room"}`},
 		{"start with uid", `{"type":"start_control_room","cr_uid":60600,"uid":50000}`},
 		{"start with a project uid", `{"type":"start_control_room","cr_uid":50000}`},
@@ -99,6 +104,8 @@ func TestControlRoomPodRequests(t *testing.T) {
 	none, some := []string{}, []string{"192.0.2.0/24:443", "198.51.100.7:8443"}
 	for _, req := range []Request{
 		{Type: TypeEnsureControlRoomPod, UID: &puid, CRUID: &crUID, Image: podImage, S3Image: podS3Image, Secrets: &secrets},
+		{Type: TypeEnsureControlRoomPod, UID: &puid, CRUID: &crUID, Image: podImage, S3Image: podS3Image, Secrets: &secrets,
+			Hosts: &controlroom.PodHosts{Board: "shop.wsm-board.test", Hook: "shop.wsm-hooks.test"}},
 		{Type: TypeStartControlRoom, CRUID: &crUID},
 		{Type: TypeStopControlRoom, CRUID: &crUID},
 		{Type: TypeSetControlRoomEgress, CRUID: &crUID, Egress: &none, DNS: &f},
@@ -109,6 +116,7 @@ func TestControlRoomPodRequests(t *testing.T) {
 		}
 	}
 	want := []string{
+		"ensure pod wsm-cr-60600 for 50000 1111 2222",
 		"ensure pod wsm-cr-60600 for 50000 1111 2222",
 		"start pod wsm-cr-60600",
 		"stop pod wsm-cr-60600",
@@ -174,7 +182,7 @@ func TestSetControlRoomEgress(t *testing.T) {
 }
 
 func TestControlRoomUnits(t *testing.T) {
-	units, err := ControlRoomUnits(60605, 50012, podImage, podS3Image)
+	units, err := ControlRoomUnits(60605, 50012, podImage, podS3Image, controlroom.PodHosts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +202,31 @@ func TestControlRoomUnits(t *testing.T) {
 		t.Errorf("pod unit:\n%s", pod)
 	}
 	for _, tt := range []struct{ cr, p int }{{50000, 50012}, {60605, 60600}, {61100, 50012}} {
-		if _, err := ControlRoomUnits(tt.cr, tt.p, podImage, podS3Image); err == nil {
+		if _, err := ControlRoomUnits(tt.cr, tt.p, podImage, podS3Image, controlroom.PodHosts{}); err == nil {
 			t.Errorf("ControlRoomUnits(%d, %d): no error", tt.cr, tt.p)
 		}
+	}
+}
+
+func TestControlRoomUnitsWithHosts(t *testing.T) {
+	hosts := controlroom.PodHosts{Board: "shop.wsm-board.test", Hook: "shop.wsm-hooks.test"}
+	units, err := ControlRoomUnits(60605, 50012, podImage, podS3Image, hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pc string
+	for _, u := range units {
+		if u.Name == controlroom.PaperclipContainer+".container" {
+			pc = u.Content
+		}
+	}
+	for _, want := range []string{"PAPERCLIP_MANAGED_RUNTIME_PUBLIC_URL=https://shop.wsm-board.test",
+		"PAPERCLIP_CHAT_WEBHOOK_PUBLIC_URL=https://shop.wsm-hooks.test"} {
+		if !strings.Contains(pc, want) {
+			t.Errorf("Paperclip unit lacks %s:\n%s", want, pc)
+		}
+	}
+	if _, err := ControlRoomUnits(60605, 50012, podImage, podS3Image, controlroom.PodHosts{Board: "a test"}); err == nil {
+		t.Error("a bad board host was accepted")
 	}
 }

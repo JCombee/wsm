@@ -577,7 +577,7 @@ func (o *SystemOps) ApplyBaseRules(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cfg := netpolicy.DefaultConfig(resolvers)
+	cfg := netpolicy.DefaultConfig(resolvers, o.ManagerUID)
 	cfg.WSM0Addr = o.WSM0Addr
 	cfg.MCPPort = o.MCPPort
 	script, err := netpolicy.Base(cfg)

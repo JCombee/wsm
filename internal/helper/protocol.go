@@ -99,6 +99,10 @@ type Request struct {
 	// pointer so that an empty allowlist still travels as [].
 	Egress *[]string `json:"egress,omitempty"`
 	DNS    *bool     `json:"dns,omitempty"`
+	// Hosts are the public host names of a control room's board and
+	// webhooks (ADR 0028): typed, validated DNS names, never URLs or
+	// paths. Optional.
+	Hosts *controlroom.PodHosts `json:"hosts,omitempty"`
 }
 
 // Response is the answer to one request.
@@ -142,15 +146,17 @@ const (
 	fieldSecrets  = "secrets"
 	fieldEgress   = "egress"
 	fieldDNS      = "dns"
+	fieldHosts    = "hosts"
 )
 
 // allFields lists every field besides "type", in the order Validate checks
 // them.
 var allFields = []string{fieldUID, fieldCRUID, fieldService, fieldTag, fieldPort, fieldPassword,
-	fieldImage, fieldS3Image, fieldSecrets, fieldEgress, fieldDNS}
+	fieldImage, fieldS3Image, fieldSecrets, fieldEgress, fieldDNS, fieldHosts}
 
 // typeFields lists for each request type exactly the fields it takes. Every
-// one of them is required, and every other field is an error.
+// one of them is required, except those in optionalFields, and every other
+// field is an error.
 var typeFields = map[string][]string{
 	TypeCreateProjectUser:     {fieldUID},
 	TypeDeleteProjectUser:     {fieldUID},
@@ -162,13 +168,18 @@ var typeFields = map[string][]string{
 	TypeRevokeService:         {fieldUID, fieldPort},
 	TypeCreateControlRoomUser: {fieldUID, fieldCRUID},
 	TypeDeleteControlRoomUser: {fieldUID, fieldCRUID},
-	TypeEnsureControlRoomPod:  {fieldUID, fieldCRUID, fieldImage, fieldS3Image, fieldSecrets},
+	TypeEnsureControlRoomPod:  {fieldUID, fieldCRUID, fieldImage, fieldS3Image, fieldSecrets, fieldHosts},
 	TypeStartControlRoom:      {fieldCRUID},
 	TypeStopControlRoom:       {fieldCRUID},
 	TypeSetControlRoomEgress:  {fieldCRUID, fieldEgress, fieldDNS},
 
 	TypeBuildControlRoomImages:    nil,
 	TypeTransferControlRoomImages: {fieldCRUID, fieldImage, fieldS3Image},
+}
+
+// optionalFields lists the fields of a type that may be left out.
+var optionalFields = map[string][]string{
+	TypeEnsureControlRoomPod: {fieldHosts},
 }
 
 // present returns the fields of r that are set.
@@ -185,6 +196,7 @@ func (r Request) present() map[string]bool {
 		fieldSecrets:  r.Secrets != nil,
 		fieldEgress:   r.Egress != nil,
 		fieldDNS:      r.DNS != nil,
+		fieldHosts:    r.Hosts != nil,
 	}
 }
 
@@ -199,11 +211,15 @@ func (r Request) Validate() error {
 	for _, f := range fields {
 		want[f] = true
 	}
+	optional := map[string]bool{}
+	for _, f := range optionalFields[r.Type] {
+		optional[f] = true
+	}
 	present := r.present()
 	for _, f := range allFields {
 		has := present[f]
 		switch {
-		case want[f] && !has:
+		case want[f] && !has && !optional[f]:
 			return fmt.Errorf("%s: %s is required", r.Type, f)
 		case !want[f] && has:
 			return fmt.Errorf("%s: takes no %s", r.Type, f)
@@ -253,6 +269,11 @@ func (r Request) Validate() error {
 	}
 	if r.Egress != nil {
 		if _, err := r.EgressRules(); err != nil {
+			return fmt.Errorf("%s: %w", r.Type, err)
+		}
+	}
+	if r.Hosts != nil {
+		if err := r.Hosts.Validate(); err != nil {
 			return fmt.Errorf("%s: %w", r.Type, err)
 		}
 	}

@@ -34,7 +34,7 @@ type TenantSockets interface {
 // ControlRoomPods runs the pods of control rooms and applies their egress;
 // wsm-helper does the work (ADR 0023, 0025).
 type ControlRoomPods interface {
-	EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error
+	EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, hosts controlroom.PodHosts, secrets controlroom.Secrets) error
 	StartControlRoom(ctx context.Context, crUID int) error
 	StopControlRoom(ctx context.Context, crUID int) error
 	SetControlRoomEgress(ctx context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error
@@ -464,7 +464,7 @@ func (m *Manager) startPod(ctx context.Context, p db.Project, cr db.ControlRoom)
 	if err := m.transferImages(ctx, cr); err != nil {
 		return err
 	}
-	if err := m.ControlRoomPods.EnsureControlRoomPod(ctx, cr.LinuxUID, p.LinuxUID, cr.ImageID, cr.S3ImageID, s); err != nil {
+	if err := m.ControlRoomPods.EnsureControlRoomPod(ctx, cr.LinuxUID, p.LinuxUID, cr.ImageID, cr.S3ImageID, m.Host.PodHosts(p.Slug), s); err != nil {
 		return err
 	}
 	if err := m.ControlRoomPods.StartControlRoom(ctx, cr.LinuxUID); err != nil {

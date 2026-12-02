@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/JCombee/wsm/internal/auth"
+	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/db"
 	"github.com/JCombee/wsm/internal/fsproto"
 	"github.com/JCombee/wsm/internal/gitmgr"
@@ -162,6 +163,23 @@ type Host struct {
 	// HelperDir is the host directory with wsm-fs, mounted read-only at
 	// fsproto.Dir; empty means no file helper.
 	HelperDir string
+	// BoardDomain and HookDomain are the domains of the front door's
+	// board and webhook hosts (ADR 0028); empty means none.
+	BoardDomain string
+	HookDomain  string
+}
+
+// PodHosts returns the public host names of a project's control room
+// behind the front door.
+func (h Host) PodHosts(projectSlug string) controlroom.PodHosts {
+	var hosts controlroom.PodHosts
+	if b, ok := auth.ProjectHost(projectSlug, h.BoardDomain); ok {
+		hosts.Board = b
+	}
+	if k, ok := auth.ProjectHost(projectSlug, h.HookDomain); ok {
+		hosts.Hook = k
+	}
+	return hosts
 }
 
 // DefaultHelperDir is where install.sh puts wsm-fs.

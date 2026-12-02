@@ -31,6 +31,7 @@ const (
 	SessionCookie   = "__Host-wsm_session"
 	CeremonyCookie  = "__Host-wsm_ceremony"
 	PreviewCookie   = "__Host-wsm_preview"
+	BoardCookie     = "__Host-wsm_board"
 	CSRFHeader      = "X-WSM-CSRF"
 	ownerName       = "owner"
 	maxCeremonyBody = 64 << 10
@@ -43,6 +44,8 @@ const (
 	EnrollTTL       = 15 * time.Minute
 	PreviewTokenTTL = 60 * time.Second
 	PreviewTTL      = 12 * time.Hour
+	BoardTokenTTL   = 60 * time.Second
+	BoardTTL        = 12 * time.Hour
 	touchInterval   = time.Minute
 	maxCeremonies   = 256
 )
@@ -56,6 +59,13 @@ type Config struct {
 	// PreviewDomain is the domain under which previews live
 	// (<sandbox>--<project>.<PreviewDomain>); empty disables previews.
 	PreviewDomain string
+	// BoardDomain is the domain under which each project's control-room
+	// board lives (<project>.<BoardDomain>, ADR 0028); empty disables
+	// boards.
+	BoardDomain string
+	// HookDomain is the domain of each project's webhook host
+	// (<project>.<HookDomain>, ADR 0028); empty disables webhooks.
+	HookDomain string
 }
 
 // ValidHost reports whether h is a plausible DNS host name: lowercase
@@ -75,6 +85,33 @@ func ValidHost(h string) bool {
 		}
 	}
 	return true
+}
+
+// checkDomains validates the optional domains. They must be pairwise
+// apart: no domain equals another, or lies under it, and none holds the
+// dashboard host. Tokens and sessions for previews and boards share
+// host-bound tables, so a host must never be both (ADR 0028).
+func (c Config) checkDomains() error {
+	type named struct{ name, host string }
+	all := []named{{"dashboard host", c.DashboardHost}}
+	for _, d := range []named{{"preview domain", c.PreviewDomain}, {"board domain", c.BoardDomain}, {"hook domain", c.HookDomain}} {
+		if d.host == "" {
+			continue
+		}
+		if !ValidHost(d.host) {
+			return fmt.Errorf("%s %q: use a lowercase DNS name", d.name, d.host)
+		}
+		all = append(all, d)
+	}
+	under := func(a, b string) bool { return a == b || strings.HasSuffix(a, "."+b) }
+	for i, a := range all {
+		for _, b := range all[i+1:] {
+			if under(a.host, b.host) || under(b.host, a.host) {
+				return fmt.Errorf("the %s and the %s overlap; give each its own domain", a.name, b.name)
+			}
+		}
+	}
+	return nil
 }
 
 // Service implements login, sessions and preview tokens.
@@ -103,13 +140,8 @@ func New(store *db.Store, cfg Config, logf func(format string, args ...any)) (*S
 	if !ValidHost(cfg.DashboardHost) {
 		return nil, fmt.Errorf("dashboard host %q: use a lowercase DNS name without port", cfg.DashboardHost)
 	}
-	if cfg.PreviewDomain != "" {
-		if !ValidHost(cfg.PreviewDomain) {
-			return nil, fmt.Errorf("preview domain %q: use a lowercase DNS name", cfg.PreviewDomain)
-		}
-		if cfg.PreviewDomain == cfg.DashboardHost || strings.HasSuffix(cfg.DashboardHost, "."+cfg.PreviewDomain) {
-			return nil, fmt.Errorf("the dashboard host must not lie under the preview domain")
-		}
+	if err := cfg.checkDomains(); err != nil {
+		return nil, err
 	}
 	origin := "https://" + cfg.DashboardHost
 	wa, err := webauthn.New(&webauthn.Config{
@@ -264,7 +296,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// Handler serves the /auth/ endpoints and /preview-auth.
+// Handler serves the /auth/ endpoints, /preview-auth and /board-auth.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /auth/status", s.status)
@@ -274,6 +306,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/login/finish", s.loginFinish)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	mux.HandleFunc("GET /preview-auth", s.previewAuth)
+	mux.HandleFunc("GET /board-auth", s.boardAuth)
 	return mux
 }
 
@@ -692,11 +725,115 @@ func (s *Service) previewAuth(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
+// ProjectHost returns <slug>.<domain>, or false when they cannot form a
+// host.
+func ProjectHost(slug, domain string) (string, bool) {
+	if domain == "" || slug == "" || len(slug) > 63 || !ValidHost(slug) || strings.Contains(slug, ".") {
+		return "", false
+	}
+	return slug + "." + domain, true
+}
+
+// ParseProjectHost returns the project slug of a board or webhook host:
+// exactly one label before domain. host may carry a port, which is
+// ignored.
+func ParseProjectHost(host, domain string) (string, bool) {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if domain == "" {
+		return "", false
+	}
+	label, found := strings.CutSuffix(host, "."+domain)
+	if !found || label == "" || strings.Contains(label, ".") || !ValidHost(label) {
+		return "", false
+	}
+	return label, true
+}
+
+// boardAuth hands access to one board host, as previewAuth does for a
+// preview: with a dashboard session it mints a one-time token bound to
+// that host and redirects there. Only a project with a control room has a
+// board.
+func (s *Service) boardAuth(w http.ResponseWriter, r *http.Request) {
+	host := r.URL.Query().Get("host")
+	slug, ok := ParseProjectHost(host, s.cfg.BoardDomain)
+	if !ok || strings.Contains(host, ":") {
+		writeError(w, http.StatusBadRequest, "not a board host")
+		return
+	}
+	next := SafeNext(r.URL.Query().Get("next"))
+	se, ok := s.session(r)
+	if !ok {
+		back := "/board-auth?" + url.Values{"host": {host}, "next": {next}}.Encode()
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(back), http.StatusSeeOther)
+		return
+	}
+	p, err := s.store.ProjectBySlug(r.Context(), slug)
+	if err == nil {
+		_, err = s.store.ControlRoomByProject(r.Context(), p.ID)
+	}
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		writeError(w, http.StatusNotFound, "this project has no board")
+		return
+	case err != nil:
+		s.logf("board auth: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	token, hash, err := newToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := s.store.CreatePreviewToken(r.Context(), hash, se.UserID, host, s.now().Add(BoardTokenTTL).UTC()); err != nil {
+		s.logf("board auth: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	target := "https://" + host + "/__wsm/auth?" + url.Values{"token": {token}, "next": {next}}.Encode()
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
 // ConsumePreviewToken exchanges a preview token for a preview session on
 // host and returns the session cookie value.
 func (s *Service) ConsumePreviewToken(ctx context.Context, token, host string) (string, error) {
+	return s.consumeHostToken(ctx, token, host, PreviewTTL)
+}
+
+// PreviewSessionValid reports whether a preview cookie value is valid for
+// host.
+func (s *Service) PreviewSessionValid(ctx context.Context, value, host string) bool {
+	return s.hostSessionValid(ctx, value, host)
+}
+
+// ConsumeBoardToken exchanges a board token for a board session on host
+// and returns the session cookie value.
+func (s *Service) ConsumeBoardToken(ctx context.Context, token, host string) (string, error) {
+	if _, ok := ParseProjectHost(host, s.cfg.BoardDomain); !ok {
+		return "", fmt.Errorf("board token: %w", db.ErrNotFound)
+	}
+	return s.consumeHostToken(ctx, token, host, BoardTTL)
+}
+
+// BoardSessionValid reports whether a board cookie value is valid for
+// host.
+func (s *Service) BoardSessionValid(ctx context.Context, value, host string) bool {
+	if _, ok := ParseProjectHost(host, s.cfg.BoardDomain); !ok {
+		return false
+	}
+	return s.hostSessionValid(ctx, value, host)
+}
+
+// consumeHostToken exchanges a one-time token bound to host for a session
+// on that host. Previews and boards share the tables; their domains never
+// overlap (checkDomains), so neither can use the other's.
+func (s *Service) consumeHostToken(ctx context.Context, token, host string, ttl time.Duration) (string, error) {
 	if token == "" || len(token) > 128 {
-		return "", fmt.Errorf("preview token: %w", db.ErrNotFound)
+		return "", fmt.Errorf("host token: %w", db.ErrNotFound)
 	}
 	userID, err := s.store.ConsumePreviewToken(ctx, HashToken(token), host)
 	if err != nil {
@@ -706,28 +843,32 @@ func (s *Service) ConsumePreviewToken(ctx context.Context, token, host string) (
 	if err != nil {
 		return "", err
 	}
-	ps := db.PreviewSession{IDHash: hash, UserID: userID, Host: host, ExpiresAt: s.now().Add(PreviewTTL).UTC()}
+	ps := db.PreviewSession{IDHash: hash, UserID: userID, Host: host, ExpiresAt: s.now().Add(ttl).UTC()}
 	if err := s.store.CreatePreviewSession(ctx, &ps); err != nil {
 		return "", err
 	}
 	return value, nil
 }
 
-// PreviewSessionValid reports whether a preview cookie value is valid for
-// host.
-func (s *Service) PreviewSessionValid(ctx context.Context, value, host string) bool {
+func (s *Service) hostSessionValid(ctx context.Context, value, host string) bool {
 	if value == "" || len(value) > 128 {
 		return false
 	}
 	ok, err := s.store.PreviewSessionValid(ctx, HashToken(value), host)
 	if err != nil {
-		s.logf("preview session: %v", err)
+		s.logf("host session: %v", err)
 	}
 	return ok
 }
 
 // PreviewDomain returns the configured preview domain.
 func (s *Service) PreviewDomain() string { return s.cfg.PreviewDomain }
+
+// BoardDomain returns the configured board domain.
+func (s *Service) BoardDomain() string { return s.cfg.BoardDomain }
+
+// HookDomain returns the configured webhook domain.
+func (s *Service) HookDomain() string { return s.cfg.HookDomain }
 
 // Cleanup removes expired sessions and tokens every interval until ctx
 // ends.

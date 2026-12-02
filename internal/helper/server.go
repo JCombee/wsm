@@ -41,7 +41,7 @@ type Ops interface {
 	// EnsureControlRoomPod writes the Podman secrets and the Quadlet units
 	// of the pod of control room crUID for the project of projectUID
 	// (ADR 0023, 0024). It does not start the pod.
-	EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error
+	EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, hosts controlroom.PodHosts, secrets controlroom.Secrets) error
 	// StartControlRoom starts the pod and returns without waiting for it.
 	StartControlRoom(ctx context.Context, crUID int) error
 	// StopControlRoom stops the pod; a pod without units is not an error.
@@ -297,7 +297,11 @@ func (s *Server) dispatch(ctx context.Context, req Request) error {
 	case TypeDeleteControlRoomUser:
 		return s.Ops.DeleteControlRoomUser(ctx, *req.CRUID, *req.UID)
 	case TypeEnsureControlRoomPod:
-		return s.Ops.EnsureControlRoomPod(ctx, *req.CRUID, *req.UID, req.Image, req.S3Image, *req.Secrets)
+		var hosts controlroom.PodHosts
+		if req.Hosts != nil {
+			hosts = *req.Hosts
+		}
+		return s.Ops.EnsureControlRoomPod(ctx, *req.CRUID, *req.UID, req.Image, req.S3Image, hosts, *req.Secrets)
 	case TypeStartControlRoom:
 		return s.Ops.StartControlRoom(ctx, *req.CRUID)
 	case TypeStopControlRoom:

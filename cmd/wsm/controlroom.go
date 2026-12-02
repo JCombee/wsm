@@ -199,6 +199,12 @@ func printControlRoom(e env, cr api.ControlRoom) {
 	}
 	fmt.Fprintf(e.stdout, "egress:   %s (dns %t)\nimages:   %s / %s\npod:      %s, board on 127.0.0.1:%d\n",
 		egress, cr.EgressDNS, orNone(cr.Image), orNone(cr.S3Image), pod, cr.BoardPort)
+	if cr.BoardURL != "" {
+		fmt.Fprintf(e.stdout, "board:    %s\n", cr.BoardURL)
+	}
+	if cr.HookURL != "" {
+		fmt.Fprintf(e.stdout, "webhooks: %s\n", cr.HookURL)
+	}
 }
 
 func orNone(s string) string {

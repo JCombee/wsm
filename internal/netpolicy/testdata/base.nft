@@ -19,6 +19,7 @@ table inet wsm {
 	counter cr_linklocal_blocked {}
 	counter cr_host_blocked {}
 	counter cr_blocked {}
+	counter board_blocked {}
 
 	set dns4 {
 		type ipv4_addr
@@ -47,6 +48,12 @@ table inet wsm {
 
 	chain output {
 		type filter hook output priority filter; policy accept;
+
+		# The board ports of control rooms: only root and the manager, whose
+		# front door sends the tenant token there (ADR 0028). Before every
+		# accept, so no other host user gets through.
+		ct state new ip daddr 127.0.0.0/8 tcp dport 21000-21499 meta skuid != { 0, 999 } counter name board_blocked reject
+		ct state new ip6 daddr ::1 tcp dport 21000-21499 meta skuid != { 0, 999 } counter name board_blocked reject
 
 		meta skuid 60600-61099 jump controlroom
 		meta skuid != 50000-59999 accept

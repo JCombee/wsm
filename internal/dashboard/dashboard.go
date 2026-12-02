@@ -19,15 +19,16 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 	"img-src 'self' data:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; " +
 	"object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
-// Handler returns the dashboard: /auth/ and /preview-auth for login and
-// previews, /api/ for the API (with a session), and the frontend in static
-// for everything else. Requests for another host than a's dashboard host
+// Handler returns the dashboard: /auth/, /preview-auth and /board-auth for
+// login, previews and boards, /api/ for the API (with a session), and the
+// frontend in static for everything else. Requests for another host than a's dashboard host
 // get 421, which keeps DNS rebinding away from the loopback listener.
 func Handler(a *auth.Service, apiHandler http.Handler, static fs.FS, dashboardHost string) http.Handler {
 	mux := http.NewServeMux()
 	authH := a.Handler()
 	mux.Handle("/auth/", authH)
 	mux.Handle("/preview-auth", authH)
+	mux.Handle("/board-auth", authH)
 	// A related-origins document would let previews use the passkey.
 	mux.HandleFunc("/.well-known/", http.NotFound)
 	mux.Handle("/api/", a.Require(http.StripPrefix("/api", apiHandler)))

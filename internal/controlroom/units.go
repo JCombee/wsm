@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/JCombee/wsm/internal/cruid"
+	"github.com/JCombee/wsm/internal/netpolicy"
 )
 
 // Names of what the units make. Every control room has its own Linux user
@@ -44,8 +45,8 @@ const (
 // so it needs no allocation and no column. The range keeps clear of the
 // service ports (20000-20999) and the preview ports (47000-48999).
 const (
-	BoardPortMin = 21000
-	BoardPortMax = BoardPortMin + cruid.Max - cruid.Min
+	BoardPortMin = netpolicy.BoardPortMin
+	BoardPortMax = netpolicy.BoardPortMax
 )
 
 // BoardPort returns the host port of the board of the control room with
@@ -93,6 +94,39 @@ type PodConfig struct {
 	// Autostart makes the user's service manager start the pod, so it
 	// comes back after a reboot.
 	Autostart bool
+}
+
+// PodHosts are the public host names of a control room's board and
+// webhooks behind wsm's front door (ADR 0028). Empty means none: the board
+// then knows itself only as http://127.0.0.1:<board port>.
+type PodHosts struct {
+	Board string `json:"board,omitempty"`
+	Hook  string `json:"hook,omitempty"`
+}
+
+// hostName is a lowercase DNS name: labels of letters, digits and inner
+// dashes, at most 253 bytes in all.
+var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+// Validate checks that each set host is a lowercase DNS name.
+func (h PodHosts) Validate() error {
+	for _, f := range []struct{ name, v string }{{"board host", h.Board}, {"hook host", h.Hook}} {
+		if f.v != "" && (len(f.v) > 253 || !hostName.MatchString(f.v)) {
+			return fmt.Errorf("controlroom: %s %.80q is not a lowercase DNS name", f.name, f.v)
+		}
+	}
+	return nil
+}
+
+// URLs returns the public URL and the chat webhook URL for PodConfig.
+func (h PodHosts) URLs() (publicURL, chatWebhookURL string) {
+	if h.Board != "" {
+		publicURL = "https://" + h.Board
+	}
+	if h.Hook != "" {
+		chatWebhookURL = "https://" + h.Hook
+	}
+	return publicURL, chatWebhookURL
 }
 
 // Unit is one Quadlet file in the control room user's unit directory.

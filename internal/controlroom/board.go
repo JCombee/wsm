@@ -173,6 +173,11 @@ func (b Board) get(ctx context.Context, path string, h http.Header, v any) error
 	return nil
 }
 
+// CheckBoardListener checks that the socket listening on 127.0.0.1 at the
+// board port of the control room with uid belongs to uid. Anything that
+// sends the tenant token there calls it first (ADR 0028).
+func CheckBoardListener(uid int) error { return Board{UID: uid}.checkListener() }
+
 // checkListener checks that the socket listening on 127.0.0.1 at the board
 // port belongs to the control room's UID: pasta, run by that user, binds
 // it. Another local user that took the port while the pod was down would

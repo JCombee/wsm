@@ -36,6 +36,10 @@ type ControlRoom struct {
 	// where the pod publishes Paperclip on 127.0.0.1.
 	PodEnabled bool `json:"pod_enabled"`
 	BoardPort  int  `json:"board_port"`
+	// BoardURL and HookURL are the board and webhook origins behind the
+	// front door (ADR 0028); empty when wsm serves none.
+	BoardURL string `json:"board_url,omitempty"`
+	HookURL  string `json:"hook_url,omitempty"`
 	// Socket is the tenant socket on the host while it is open.
 	Socket    string    `json:"socket,omitempty"`
 	Open      bool      `json:"open"`
@@ -106,6 +110,9 @@ func (s *Server) toControlRoom(p db.Project, cr db.ControlRoom) ControlRoom {
 		out.Egress = append(out.Egress, r.Spec())
 	}
 	out.BoardPort, _ = controlroom.BoardPort(cr.LinuxUID)
+	if s.Manager != nil {
+		out.BoardURL, out.HookURL = s.Manager.Host.PodHosts(p.Slug).URLs()
+	}
 	if s.Tenants != nil {
 		out.Socket, out.Open = s.Tenants.Status(p.ID)
 	}

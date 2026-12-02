@@ -18,7 +18,7 @@ func TestBaseGolden(t *testing.T) {
 		netip.MustParseAddr("2001:db8::53"),
 		netip.MustParseAddr("192.0.2.53"), // duplicate
 	}
-	got, err := Base(DefaultConfig(resolvers))
+	got, err := Base(DefaultConfig(resolvers, 999))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestBaseGolden(t *testing.T) {
 }
 
 func TestBaseNoResolvers(t *testing.T) {
-	got, err := Base(DefaultConfig(nil))
+	got, err := Base(DefaultConfig(nil, 999))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +50,13 @@ func TestBaseNoResolvers(t *testing.T) {
 // The order of the rules is the security property: allow rules must come
 // before the reject rules, and the fib rule must come after the allows.
 func TestBaseRuleOrder(t *testing.T) {
-	got, err := Base(DefaultConfig(nil))
+	got, err := Base(DefaultConfig(nil, 999))
 	if err != nil {
 		t.Fatal(err)
 	}
 	order := []string{
+		"meta skuid != { 0, 999 } counter name board_blocked reject",
+		"meta skuid 60600-61099 jump controlroom",
 		"meta skuid != 50000-59999 accept",
 		"ct state established,related accept",
 		"counter name dns_allowed accept",
@@ -81,17 +83,21 @@ func TestBaseRuleOrder(t *testing.T) {
 
 func TestBaseRejectsInvalidConfig(t *testing.T) {
 	tests := map[string]func(c *Config){
-		"uid range below 1000": func(c *Config) { c.UIDMin = 0 },
-		"inverted uid range":   func(c *Config) { c.UIDMax = c.UIDMin - 1 },
-		"ipv6 wsm0":            func(c *Config) { c.WSM0Addr = netip.MustParseAddr("fd00::1") },
-		"no wsm0":              func(c *Config) { c.WSM0Addr = netip.Addr{} },
-		"mcp port 0":           func(c *Config) { c.MCPPort = 0 },
-		"invalid resolver":     func(c *Config) { c.Resolvers = []netip.Addr{{}} },
-		"resolver with zone":   func(c *Config) { c.Resolvers = []netip.Addr{netip.MustParseAddr("fe80::1%eth0")} },
+		"uid range below 1000":         func(c *Config) { c.UIDMin = 0 },
+		"inverted uid range":           func(c *Config) { c.UIDMax = c.UIDMin - 1 },
+		"ipv6 wsm0":                    func(c *Config) { c.WSM0Addr = netip.MustParseAddr("fd00::1") },
+		"no wsm0":                      func(c *Config) { c.WSM0Addr = netip.Addr{} },
+		"mcp port 0":                   func(c *Config) { c.MCPPort = 0 },
+		"invalid resolver":             func(c *Config) { c.Resolvers = []netip.Addr{{}} },
+		"resolver with zone":           func(c *Config) { c.Resolvers = []netip.Addr{netip.MustParseAddr("fe80::1%eth0")} },
+		"no manager uid":               func(c *Config) { c.ManagerUID = 0 },
+		"manager uid is root":          func(c *Config) { c.ManagerUID = -1 },
+		"manager uid in projects":      func(c *Config) { c.ManagerUID = c.UIDMin },
+		"manager uid in control rooms": func(c *Config) { c.ManagerUID = c.CRUIDMax },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := DefaultConfig(nil)
+			c := DefaultConfig(nil, 999)
 			mutate(&c)
 			if _, err := Base(c); err == nil {
 				t.Error("Base accepted the config")

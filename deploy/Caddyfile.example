@@ -7,6 +7,10 @@
 #   on 127.0.0.1:8081 (--preview-domain example-preview.net). A separate
 #   registrable domain keeps sandbox content away from dashboard cookies
 #   (ADR 0017).
+# - *.example-board.net and *.example-hooks.net point to this server; the
+#   board proxy listens on 127.0.0.1:8082 (--board-domain example-board.net)
+#   and the webhook proxy on 127.0.0.1:8083 (--hook-domain
+#   example-hooks.net). Each is its own registrable domain (ADR 0028).
 #
 # A wildcard certificate needs the DNS-01 challenge, which needs a Caddy
 # build with your DNS provider's module. On a private network, "tls internal"
@@ -21,6 +25,20 @@ dash.example.com {
 		dns <provider> <credentials>
 	}
 	reverse_proxy 127.0.0.1:8081
+}
+
+*.example-board.net {
+	tls {
+		dns <provider> <credentials>
+	}
+	reverse_proxy 127.0.0.1:8082
+}
+
+*.example-hooks.net {
+	tls {
+		dns <provider> <credentials>
+	}
+	reverse_proxy 127.0.0.1:8083
 }
 
 # Without a DNS provider, on a private network:

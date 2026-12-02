@@ -17,8 +17,10 @@ import (
 	"github.com/JCombee/wsm/internal/audit"
 	"github.com/JCombee/wsm/internal/auth"
 	"github.com/JCombee/wsm/internal/broker"
+	"github.com/JCombee/wsm/internal/controlroom"
 	"github.com/JCombee/wsm/internal/dashboard"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/frontdoor"
 	"github.com/JCombee/wsm/internal/gitmgr"
 	"github.com/JCombee/wsm/internal/helper"
 	"github.com/JCombee/wsm/internal/mcp"
@@ -43,6 +45,10 @@ func runServe(e env) error {
 	dashAddr := fs.String("dashboard-addr", "127.0.0.1:8080", "loopback address the dashboard listens on, behind a TLS proxy")
 	previewDomain := fs.String("preview-domain", "", "domain of preview hosts, e.g. preview.example.net; empty: no previews")
 	previewAddr := fs.String("preview-addr", "127.0.0.1:8081", "loopback address the preview proxy listens on, behind a TLS proxy")
+	boardDomain := fs.String("board-domain", "", "domain of control-room boards, e.g. board.example.org; empty: no boards")
+	boardAddr := fs.String("board-addr", "127.0.0.1:8082", "loopback address the board proxy listens on, behind a TLS proxy")
+	hookDomain := fs.String("hook-domain", "", "domain of control-room webhooks, e.g. hooks.example.org; empty: no webhooks")
+	hookAddr := fs.String("hook-addr", "127.0.0.1:8083", "loopback address the webhook proxy listens on, behind a TLS proxy")
 	helperDir := fs.String("helper-dir", sandbox.DefaultHelperDir, "host directory with wsm-fs, mounted read-only into sandboxes")
 	if err := fs.Parse(e.args); err != nil {
 		return usageError{err.Error()}
@@ -52,6 +58,9 @@ func runServe(e env) error {
 	}
 	if *previewDomain != "" && *dashHost == "" {
 		return usageError{"--preview-domain needs --dashboard-host"}
+	}
+	if (*boardDomain != "" || *hookDomain != "") && *dashHost == "" {
+		return usageError{"--board-domain and --hook-domain need --dashboard-host"}
 	}
 	logger := log.New(e.stderr, "", 0)
 	ctx := e.ctx
@@ -102,7 +111,7 @@ func runServe(e env) error {
 	}
 
 	store := db.NewStore(sqlDB)
-	host := sandbox.Host{PreviewDomain: *previewDomain, HelperDir: *helperDir}
+	host := sandbox.Host{PreviewDomain: *previewDomain, HelperDir: *helperDir, BoardDomain: *boardDomain, HookDomain: *hookDomain}
 	// A bind mount of a missing directory would make every sandbox fail.
 	if _, err := os.Stat(filepath.Join(*helperDir, "wsm-fs")); err != nil {
 		logger.Printf("file helper: %v; sandboxes get no file access from the dashboard", err)
@@ -176,7 +185,8 @@ func runServe(e env) error {
 		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Logf: logger.Printf}
 	var authSvc *auth.Service
 	if *dashHost != "" {
-		authSvc, err = auth.New(store, auth.Config{DashboardHost: *dashHost, PreviewDomain: *previewDomain}, logger.Printf)
+		authSvc, err = auth.New(store, auth.Config{DashboardHost: *dashHost, PreviewDomain: *previewDomain,
+			BoardDomain: *boardDomain, HookDomain: *hookDomain}, logger.Printf)
 		if err != nil {
 			return usageError{err.Error()}
 		}
@@ -236,6 +246,35 @@ func runServe(e env) error {
 		}
 		servers = append(servers, prvSrv)
 		logger.Printf("previews for *.%s on %s", *previewDomain, *previewAddr)
+	}
+	// The front door (ADR 0028): boards behind the passkey login, webhooks
+	// on Paperclip's webhook routes only.
+	for _, fd := range []struct {
+		name, domain, addr string
+		handler            func() http.Handler
+	}{
+		{"board", *boardDomain, *boardAddr, func() http.Handler {
+			return frontdoor.NewBoard(authSvc, frontDoorTarget(mgr), nil, logger.Printf)
+		}},
+		{"webhook", *hookDomain, *hookAddr, func() http.Handler {
+			return frontdoor.NewHooks(*hookDomain, frontDoorTarget(mgr), nil, nil, logger.Printf)
+		}},
+	} {
+		if authSvc == nil || fd.domain == "" {
+			continue
+		}
+		srv := &http.Server{
+			Handler:           fd.handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    frontdoor.MaxHeaderBytes,
+			ErrorLog:          logger,
+		}
+		if err := serveTCP(ctx, srv, fd.addr, errc, fd.name); err != nil {
+			return err
+		}
+		servers = append(servers, srv)
+		logger.Printf("%ss for *.%s on %s", fd.name, fd.domain, fd.addr)
 	}
 
 	var serveErr error
@@ -301,6 +340,45 @@ func serveTCP(ctx context.Context, srv *http.Server, addr string, errc chan<- er
 	}
 	go func() { errc <- fmt.Errorf("serve %s: %w", name, srv.Serve(ln)) }()
 	return nil
+}
+
+// frontDoorTarget finds a project's board for the front door: the control
+// room's UID and board port, and, for the board, the owner's trusted
+// headers with the tenant token, read from the database on every request
+// so a new token after a restart is used at once (ADR 0028).
+func frontDoorTarget(mgr *sandbox.Manager) frontdoor.Resolver {
+	return func(ctx context.Context, slug string, identity bool) (frontdoor.Upstream, error) {
+		p, cr, err := mgr.ControlRoom(ctx, slug)
+		if errors.Is(err, db.ErrNotFound) {
+			return frontdoor.Upstream{}, frontdoor.ErrNoControlRoom
+		}
+		if err != nil {
+			return frontdoor.Upstream{}, err
+		}
+		if !cr.PodEnabled {
+			return frontdoor.Upstream{}, frontdoor.ErrNotRunning
+		}
+		port, err := controlroom.BoardPort(cr.LinuxUID)
+		if err != nil {
+			return frontdoor.Upstream{}, err
+		}
+		up := frontdoor.Upstream{UID: cr.LinuxUID, Port: port}
+		if !identity {
+			return up, nil
+		}
+		s, ok, err := mgr.ControlRoomSecrets(ctx, p.ID)
+		if err != nil {
+			return frontdoor.Upstream{}, err
+		}
+		if !ok {
+			return frontdoor.Upstream{}, frontdoor.ErrNotRunning
+		}
+		up.Headers, err = controlroom.OwnerOperator(p.ID, p.Name, p.Slug).Headers(s)
+		if err != nil {
+			return frontdoor.Upstream{}, err
+		}
+		return up, nil
+	}
 }
 
 // previewTarget finds the published port of a sandbox for the preview

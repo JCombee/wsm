@@ -269,7 +269,7 @@ func (f *fakePods) record(s string) error {
 	return nil
 }
 
-func (f *fakePods) EnsureControlRoomPod(_ context.Context, crUID, _ int, _, _ string, _ controlroom.Secrets) error {
+func (f *fakePods) EnsureControlRoomPod(_ context.Context, crUID, _ int, _, _ string, _ controlroom.PodHosts, _ controlroom.Secrets) error {
 	return f.record(fmt.Sprintf("ensure %d", crUID))
 }
 func (f *fakePods) StartControlRoom(_ context.Context, crUID int) error {

@@ -28,26 +28,37 @@ import (
 )
 
 // The run script starts wsm with these settings (/etc/wsm/wsm.env):
-// --dashboard-host dash.wsm.test --preview-domain wsm-preview.test. The
-// tests speak plain HTTP to the loopback listeners, as Caddy would.
+// --dashboard-host dash.wsm.test --preview-domain wsm-preview.test
+// --board-domain wsm-board.test --hook-domain wsm-hooks.test. The tests
+// speak plain HTTP to the loopback listeners, as Caddy would.
 const (
 	dashHost      = "dash.wsm.test"
 	dashOrigin    = "https://" + dashHost
 	previewDomain = "wsm-preview.test"
+	boardDomain   = "wsm-board.test"
+	hookDomain    = "wsm-hooks.test"
 	dashAddr      = "127.0.0.1:8080"
 	previewAddr   = "127.0.0.1:8081"
+	boardAddr     = "127.0.0.1:8082"
+	hookAddr      = "127.0.0.1:8083"
 )
 
 // webClient sends dash.wsm.test to the dashboard listener and every
-// preview host to the preview listener, and never follows redirects.
+// preview, board and webhook host to its own listener, and never follows
+// redirects.
 var webClient = &http.Client{
 	Timeout: 60 * time.Second,
 	Transport: &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, _, _ := net.SplitHostPort(addr)
 			target := dashAddr
-			if strings.HasSuffix(host, "."+previewDomain) {
+			switch {
+			case strings.HasSuffix(host, "."+previewDomain):
 				target = previewAddr
+			case strings.HasSuffix(host, "."+boardDomain):
+				target = boardAddr
+			case strings.HasSuffix(host, "."+hookDomain):
+				target = hookAddr
 			}
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, target)
 		},

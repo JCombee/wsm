@@ -251,15 +251,21 @@ func controlRoomReady(ctx context.Context, crUID int) (account, error) {
 // the project of projectUID. The pod never starts by itself: after a
 // reboot its tenant socket exists only once wsm has opened it again, so
 // wsm starts the pod (ADR 0023).
-func ControlRoomUnits(crUID, projectUID int, image, s3Image string) ([]controlroom.Unit, error) {
+func ControlRoomUnits(crUID, projectUID int, image, s3Image string, hosts controlroom.PodHosts) ([]controlroom.Unit, error) {
 	if err := checkControlRoomIDs(crUID, projectUID); err != nil {
 		return nil, err
 	}
+	if err := hosts.Validate(); err != nil {
+		return nil, err
+	}
+	publicURL, hookURL := hosts.URLs()
 	return controlroom.Units(controlroom.PodConfig{
-		UID:          crUID,
-		TenantSocket: filepath.Join(TenantSocketDir(projectUID), TenantSocketName),
-		Image:        image,
-		S3Image:      s3Image,
+		UID:            crUID,
+		TenantSocket:   filepath.Join(TenantSocketDir(projectUID), TenantSocketName),
+		Image:          image,
+		S3Image:        s3Image,
+		PublicURL:      publicURL,
+		ChatWebhookURL: hookURL,
 	})
 }
 
@@ -269,11 +275,11 @@ func ControlRoomUnits(crUID, projectUID int, image, s3Image string) ([]controlro
 // argv or a file. The units go to the user's Quadlet directory as root.
 // It does not start the pod. Running it again replaces the secrets and the
 // units; the volumes keep their data.
-func (o *SystemOps) EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error {
+func (o *SystemOps) EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, hosts controlroom.PodHosts, secrets controlroom.Secrets) error {
 	if err := secrets.Validate(); err != nil {
 		return err
 	}
-	units, err := ControlRoomUnits(crUID, projectUID, image, s3Image)
+	units, err := ControlRoomUnits(crUID, projectUID, image, s3Image, hosts)
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,9 @@
 //     other ports included), and every other address of the host itself;
 //  4. leave everything else open.
 //
+// Before anything else, only root and the manager may open a connection to
+// a control room's board port on loopback (ADR 0028).
+//
 // The control-room UID range goes to its own chain, which is closed by
 // default (ADR 0025):
 //
@@ -55,6 +58,14 @@ const (
 	ServicePortMax = 20999
 )
 
+// The board ports of control rooms on the host's loopback (ADR 0023): one
+// per control-room UID, so the range follows the UID range. Only root and
+// the manager may connect to them (ADR 0028).
+const (
+	BoardPortMin = 21000
+	BoardPortMax = BoardPortMin + cruid.Max - cruid.Min
+)
+
 // ValidServicePort reports whether port is in the service port range.
 func ValidServicePort(port int) bool { return port >= ServicePortMin && port <= ServicePortMax }
 
@@ -66,18 +77,23 @@ type Config struct {
 	WSM0Addr           netip.Addr // IPv4 address of the wsm0 dummy interface
 	MCPPort            uint16
 	Resolvers          []netip.Addr // host DNS resolvers, IPv4 and IPv6
+	// ManagerUID is the wsm user's UID: with root, the only one that may
+	// connect to a control room's board port (ADR 0028).
+	ManagerUID int
 }
 
-// DefaultConfig returns the plan's defaults with the given resolvers.
-func DefaultConfig(resolvers []netip.Addr) Config {
+// DefaultConfig returns the plan's defaults with the given resolvers and
+// the manager's UID.
+func DefaultConfig(resolvers []netip.Addr, managerUID int) Config {
 	return Config{
-		UIDMin:    projectuid.Min,
-		UIDMax:    projectuid.Max,
-		CRUIDMin:  cruid.Min,
-		CRUIDMax:  cruid.Max,
-		WSM0Addr:  netip.MustParseAddr(DefaultWSM0Addr),
-		MCPPort:   DefaultMCPPort,
-		Resolvers: resolvers,
+		ManagerUID: managerUID,
+		UIDMin:     projectuid.Min,
+		UIDMax:     projectuid.Max,
+		CRUIDMin:   cruid.Min,
+		CRUIDMax:   cruid.Max,
+		WSM0Addr:   netip.MustParseAddr(DefaultWSM0Addr),
+		MCPPort:    DefaultMCPPort,
+		Resolvers:  resolvers,
 	}
 }
 
@@ -99,6 +115,10 @@ func (c Config) validate() error {
 	}
 	if c.MCPPort == 0 {
 		return errors.New("mcp port is 0")
+	}
+	if c.ManagerUID < 1 || c.ManagerUID > 1<<31-1 ||
+		(c.ManagerUID >= c.UIDMin && c.ManagerUID <= c.UIDMax) || (c.ManagerUID >= c.CRUIDMin && c.ManagerUID <= c.CRUIDMax) {
+		return fmt.Errorf("invalid manager uid %d", c.ManagerUID)
 	}
 	for _, r := range c.Resolvers {
 		if !r.IsValid() || r.Zone() != "" {
@@ -139,7 +159,7 @@ func Base(c Config) (string, error) {
 	for _, name := range []string{"dns_allowed", "mcp_allowed", "svc_allowed", "loopback_blocked",
 		"wsm0_blocked", "lan_blocked", "linklocal_blocked", "host_blocked",
 		"cr_dns_allowed", "cr_allowed", "cr_loopback_blocked", "cr_wsm0_blocked",
-		"cr_linklocal_blocked", "cr_host_blocked", "cr_blocked"} {
+		"cr_linklocal_blocked", "cr_host_blocked", "cr_blocked", "board_blocked"} {
 		w("\tcounter %s {}", name)
 	}
 	w("")
@@ -174,6 +194,14 @@ func Base(c Config) (string, error) {
 	w("")
 	w("\tchain output {")
 	w("\t\ttype filter hook output priority filter; policy accept;")
+	w("")
+	w("\t\t# The board ports of control rooms: only root and the manager, whose")
+	w("\t\t# front door sends the tenant token there (ADR 0028). Before every")
+	w("\t\t# accept, so no other host user gets through.")
+	w("\t\tct state new ip daddr 127.0.0.0/8 tcp dport %d-%d meta skuid != { 0, %d } counter name board_blocked reject",
+		BoardPortMin, BoardPortMax, c.ManagerUID)
+	w("\t\tct state new ip6 daddr ::1 tcp dport %d-%d meta skuid != { 0, %d } counter name board_blocked reject",
+		BoardPortMin, BoardPortMax, c.ManagerUID)
 	w("")
 	w("\t\tmeta skuid %d-%d jump controlroom", c.CRUIDMin, c.CRUIDMax)
 	w("\t\tmeta skuid != %d-%d accept", c.UIDMin, c.UIDMax)

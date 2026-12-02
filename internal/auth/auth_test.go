@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -429,5 +430,131 @@ func TestEnrollTokenSingleUse(t *testing.T) {
 	}
 	if err := store.ConsumeEnrollToken(ctx, hash); err == nil {
 		t.Error("enroll token used twice")
+	}
+}
+
+func TestDomainsApart(t *testing.T) {
+	sqlDB, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "wsm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	store := db.NewStore(sqlDB)
+	good := Config{DashboardHost: dash, PreviewDomain: preview, BoardDomain: "wsm-board.test", HookDomain: "wsm-hooks.test"}
+	if _, err := New(store, good, nil); err != nil {
+		t.Fatalf("good config: %v", err)
+	}
+	for _, mod := range []func(*Config){
+		func(c *Config) { c.BoardDomain = preview },
+		func(c *Config) { c.BoardDomain = "b." + preview },
+		func(c *Config) { c.PreviewDomain = "p." + c.BoardDomain },
+		func(c *Config) { c.HookDomain = c.BoardDomain },
+		func(c *Config) { c.HookDomain = "h." + c.BoardDomain },
+		func(c *Config) { c.BoardDomain = "wsm.test"; c.DashboardHost = "dash.wsm.test" },
+		func(c *Config) { c.HookDomain = dash },
+		func(c *Config) { c.BoardDomain = "Board.test" },
+		func(c *Config) { c.HookDomain = "-x.test" },
+	} {
+		cfg := good
+		mod(&cfg)
+		if _, err := New(store, cfg, nil); err == nil {
+			t.Errorf("New(%+v) succeeded", cfg)
+		}
+	}
+}
+
+func TestProjectHost(t *testing.T) {
+	const d = "wsm-board.test"
+	if h, ok := ProjectHost("shop", d); !ok || h != "shop."+d {
+		t.Errorf("ProjectHost = %q %v", h, ok)
+	}
+	for _, slug := range []string{"", "a.b", "-a", "A", strings.Repeat("a", 64)} {
+		if _, ok := ProjectHost(slug, d); ok {
+			t.Errorf("ProjectHost(%q) accepted", slug)
+		}
+	}
+	if s, ok := ParseProjectHost("shop."+d+":443", d); !ok || s != "shop" {
+		t.Errorf("ParseProjectHost = %q %v", s, ok)
+	}
+	for _, h := range []string{d, "a.b." + d, "shop.other.test", "Shop." + d, "." + d, "shop." + d + ".evil"} {
+		if _, ok := ParseProjectHost(h, d); ok {
+			t.Errorf("ParseProjectHost(%q) accepted", h)
+		}
+	}
+}
+
+func TestBoardAuth(t *testing.T) {
+	sqlDB, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "wsm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+	store := db.NewStore(sqlDB)
+	const board = "wsm-board.test"
+	s, err := New(store, Config{DashboardHost: dash, PreviewDomain: preview, BoardDomain: board}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	name := func(uid int) string { return fmt.Sprint("u-", uid) }
+	for _, slug := range []string{"shop", "bare"} {
+		p := &db.Project{Slug: slug, Name: slug, ImageRef: "docker.io/library/alpine:3", CPUMillis: 1000, MemBytes: 1 << 30, PidsLimit: 256}
+		if err := store.CreateProject(ctx, p, name); err != nil {
+			t.Fatal(err)
+		}
+		if slug == "shop" {
+			if err := store.CreateControlRoom(ctx, &db.ControlRoom{ProjectID: p.ID}, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h := s.Handler()
+	do := func(host, cookie string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "https://"+dash+"/board-auth?"+url.Values{"host": {host}, "next": {"/issues"}}.Encode(), nil)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: SessionCookie, Value: cookie})
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	host := "shop." + board
+	if w := do(host, ""); w.Code != 303 || !strings.HasPrefix(w.Header().Get("Location"), "/login?next=%2Fboard-auth") {
+		t.Fatalf("anonymous: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	session, _ := login(t, s, store)
+	for _, bad := range []string{"evil.test", host + ":444", "a.shop." + board, "main--shop." + preview, dash} {
+		if w := do(bad, session); w.Code != 400 {
+			t.Errorf("host %q: %d", bad, w.Code)
+		}
+	}
+	for _, missing := range []string{"bare." + board, "nope." + board} {
+		if w := do(missing, session); w.Code != 404 {
+			t.Errorf("%s: %d", missing, w.Code)
+		}
+	}
+	w := do(host, session)
+	loc, err := url.Parse(w.Header().Get("Location"))
+	if w.Code != 303 || err != nil || loc.Scheme != "https" || loc.Host != host || loc.Path != "/__wsm/auth" ||
+		loc.Query().Get("next") != "/issues" {
+		t.Fatalf("redirect %d %q", w.Code, w.Header().Get("Location"))
+	}
+	tok := loc.Query().Get("token")
+	// A board token is no preview token, and is bound to its board.
+	if _, err := s.ConsumePreviewToken(ctx, tok, "main--shop."+preview); err == nil {
+		t.Error("board token accepted as a preview token")
+	}
+	w = do(host, session)
+	loc, _ = url.Parse(w.Header().Get("Location"))
+	tok = loc.Query().Get("token")
+	value, err := s.ConsumeBoardToken(ctx, tok, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.BoardSessionValid(ctx, value, host) || s.BoardSessionValid(ctx, value, "bare."+board) {
+		t.Error("board session not bound to its host")
+	}
+	if s.PreviewSessionValid(ctx, value, "main--shop."+preview) {
+		t.Error("board session valid on a preview")
 	}
 }

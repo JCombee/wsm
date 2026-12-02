@@ -287,6 +287,8 @@ func TestControlRoomPod(t *testing.T) {
 	if err != nil || !strings.Contains(out, "company ") {
 		t.Fatalf("provision: %v: %s", err, out)
 	}
+	// The front door (ADR 0028): one passkey login reaches the board.
+	checkBoardThroughFrontDoor(ctx, t, slug)
 
 	// Inside: Paperclip runs as 1000 without capabilities, and finds no
 	// Podman socket and no host path but its tenant socket.

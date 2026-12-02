@@ -269,3 +269,25 @@ func TestBoardPort(t *testing.T) {
 			BoardPortMin, BoardPortMax, netpolicy.ServicePortMin, netpolicy.ServicePortMax, db.HostPortMin, db.HostPortMax)
 	}
 }
+
+func TestPodHosts(t *testing.T) {
+	good := PodHosts{Board: "shop.wsm-board.test", Hook: "shop.wsm-hooks.test"}
+	if err := good.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if pub, hook := good.URLs(); pub != "https://shop.wsm-board.test" || hook != "https://shop.wsm-hooks.test" {
+		t.Errorf("URLs = %q %q", pub, hook)
+	}
+	if pub, hook := (PodHosts{}).URLs(); pub != "" || hook != "" {
+		t.Errorf("empty URLs = %q %q", pub, hook)
+	}
+	for _, bad := range []string{"Shop.test", "a..b", "-a.test", "a-.test", "a.test.", "a test", "a/b", "a.test:443",
+		"https://a.test", "a%b", strings.Repeat("a", 64) + ".test", "a\nb"} {
+		if err := (PodHosts{Board: bad}).Validate(); err == nil {
+			t.Errorf("board %q accepted", bad)
+		}
+		if err := (PodHosts{Hook: bad}).Validate(); err == nil {
+			t.Errorf("hook %q accepted", bad)
+		}
+	}
+}

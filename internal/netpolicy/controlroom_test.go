@@ -148,7 +148,7 @@ func TestCRRemoveScript(t *testing.T) {
 // In the control-room chain, DNS comes before the floor (a resolver can be
 // on loopback), the floor before the allowlist, and the final reject last.
 func TestBaseControlRoomOrder(t *testing.T) {
-	got, err := Base(DefaultConfig(nil))
+	got, err := Base(DefaultConfig(nil, 999))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,12 +186,12 @@ func TestBaseControlRoomOrder(t *testing.T) {
 }
 
 func TestConfigRanges(t *testing.T) {
-	c := DefaultConfig(nil)
+	c := DefaultConfig(nil, 999)
 	c.CRUIDMin, c.CRUIDMax = 55000, 61099
 	if _, err := Base(c); err == nil {
 		t.Error("overlapping uid ranges accepted")
 	}
-	c = DefaultConfig(nil)
+	c = DefaultConfig(nil, 999)
 	c.CRUIDMin, c.CRUIDMax = 0, 0
 	if _, err := Base(c); err == nil {
 		t.Error("missing control-room range accepted")

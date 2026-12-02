@@ -24,6 +24,7 @@ type fakePods struct {
 	secrets      controlroom.Secrets
 	failEgress   bool
 	failTransfer error
+	hosts        controlroom.PodHosts
 }
 
 func (f *fakePods) record(s string) {
@@ -40,8 +41,9 @@ func (f *fakePods) take() []string {
 	return out
 }
 
-func (f *fakePods) EnsureControlRoomPod(_ context.Context, crUID, projectUID int, image, s3Image string, s controlroom.Secrets) error {
+func (f *fakePods) EnsureControlRoomPod(_ context.Context, crUID, projectUID int, image, s3Image string, hosts controlroom.PodHosts, s controlroom.Secrets) error {
 	f.mu.Lock()
+	f.hosts = hosts
 	f.secrets = s
 	f.mu.Unlock()
 	f.record(fmt.Sprintf("ensure %d %d %.4s %.4s", crUID, projectUID, image, s3Image))
@@ -163,6 +165,18 @@ func TestControlRoomPod(t *testing.T) {
 	}
 	if _, cr, _ := m.ControlRoom(ctx, "app"); !cr.PodEnabled {
 		t.Error("pod not enabled after start")
+	}
+	if pods.hosts != (controlroom.PodHosts{}) {
+		t.Errorf("hosts without front door = %+v", pods.hosts)
+	}
+	// With the front door, the pod learns its public hosts (ADR 0028).
+	m.Host.BoardDomain, m.Host.HookDomain = "wsm-board.test", "wsm-hooks.test"
+	if err := m.StartControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	pods.take()
+	if want := (controlroom.PodHosts{Board: "app.wsm-board.test", Hook: "app.wsm-hooks.test"}); pods.hosts != want {
+		t.Errorf("hosts = %+v, want %+v", pods.hosts, want)
 	}
 
 	// A restart of wsm applies the egress again and starts the pod.

@@ -62,7 +62,7 @@ func (f *fakeOps) DeleteControlRoomUser(_ context.Context, crUID, projectUID int
 	return f.record(fmt.Sprintf("delete %s for %d", ControlRoomUserName(crUID), projectUID))
 }
 
-func (f *fakeOps) EnsureControlRoomPod(_ context.Context, crUID, projectUID int, image, s3Image string, _ controlroom.Secrets) error {
+func (f *fakeOps) EnsureControlRoomPod(_ context.Context, crUID, projectUID int, image, s3Image string, _ controlroom.PodHosts, _ controlroom.Secrets) error {
 	return f.record(fmt.Sprintf("ensure pod %s for %d %.4s %.4s", ControlRoomUserName(crUID), projectUID, image, s3Image))
 }
 func (f *fakeOps) StartControlRoom(_ context.Context, crUID int) error {

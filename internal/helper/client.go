@@ -154,9 +154,9 @@ func (c *Client) DeleteControlRoomUser(ctx context.Context, crUID, projectUID in
 
 // EnsureControlRoomPod writes the Podman secrets and the Quadlet units of
 // a control room's pod (ADR 0023, 0024).
-func (c *Client) EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, secrets controlroom.Secrets) error {
+func (c *Client) EnsureControlRoomPod(ctx context.Context, crUID, projectUID int, image, s3Image string, hosts controlroom.PodHosts, secrets controlroom.Secrets) error {
 	return c.Do(ctx, Request{Type: TypeEnsureControlRoomPod, UID: &projectUID, CRUID: &crUID,
-		Image: image, S3Image: s3Image, Secrets: &secrets})
+		Image: image, S3Image: s3Image, Hosts: &hosts, Secrets: &secrets})
 }
 
 // imageDeadline bounds a build or a move of control room images on the
