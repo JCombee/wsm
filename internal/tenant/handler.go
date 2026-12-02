@@ -35,6 +35,7 @@ const (
 	routeStop    = "stop"
 	routeExec    = "exec"
 	routeArchive = "archive"
+	routeCode    = "code"
 	routeUnknown = "unknown"
 )
 
@@ -123,6 +124,7 @@ type auditArgs struct {
 	Create  *CreateRequest `json:"create,omitempty"`
 	Exec    *execAudit     `json:"exec,omitempty"`
 	Archive *archiveAudit  `json:"archive,omitempty"`
+	Branch  string         `json:"branch,omitempty"`
 }
 
 // reqCtx carries one request and makes sure its decision is audited
@@ -249,6 +251,8 @@ func parseRoute(method, path string) (route, id string, status int) {
 	switch {
 	case len(parts) == 1 && parts[0] == "whoami":
 		return want(routeWhoami, http.MethodGet)
+	case len(parts) == 2 && parts[0] == "code" && parts[1] == "bundle":
+		return want(routeCode, http.MethodGet)
 	case len(parts) == 1 && parts[0] == "sandboxes":
 		switch method {
 		case http.MethodGet:
@@ -287,8 +291,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ValidSandboxID(id) {
 		rc.args.Sandbox = id
 	}
-	if len(r.URL.RawQuery) > 0 {
-		// No route takes a query; refusing it keeps parameters out.
+	var branch string
+	if route == routeCode && status == 0 {
+		// The code route takes exactly one parameter, branch.
+		var ok bool
+		if branch, ok = codeBranch(r.URL.RawQuery); ok {
+			rc.args.Branch = branch
+		} else {
+			status = http.StatusBadRequest
+		}
+	} else if len(r.URL.RawQuery) > 0 {
+		// No other route takes a query; refusing it keeps parameters out.
 		status = http.StatusBadRequest
 	}
 	p, err := peerFrom(r.Context())
@@ -323,6 +336,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.exec(rc, id)
 	case routeArchive:
 		h.archive(rc, id)
+	case routeCode:
+		h.code(rc, branch)
 	}
 }
 

@@ -521,14 +521,23 @@ func TestToolsTakeNoIdentity(t *testing.T) {
 			if len(schema.Properties) != 2 || schema.Properties["block"] == nil || schema.Properties["tag"] == nil {
 				t.Errorf("service_enable input: %s", b)
 			}
+		case "push_request":
+			if readOnly || len(schema.Properties) != 2 || schema.Properties["branch"] == nil || schema.Properties["repo"] == nil {
+				t.Errorf("push_request input: %s", b)
+			}
+		case "push_status":
+			if !readOnly || len(schema.Properties) != 1 || schema.Properties["request"] == nil {
+				t.Errorf("push_status input: %s", b)
+			}
 		}
 	}
-	want := map[string]bool{"sandbox_info": true, "services_available": true, "service_enable": true}
+	want := map[string]bool{"sandbox_info": true, "services_available": true, "service_enable": true,
+		"push_request": true, "push_status": true}
 	for _, n := range names {
 		delete(want, n)
 	}
-	if len(names) != 3 || len(want) != 0 {
-		t.Errorf("tools = %v, want exactly the three", names)
+	if len(names) != 5 || len(want) != 0 {
+		t.Errorf("tools = %v, want exactly the five", names)
 	}
 }
 

@@ -1016,3 +1016,60 @@ func (s *Service) CodeBundle(ctx context.Context, p db.Project, branch string, w
 	defer f.Close()
 	return io.Copy(w, f)
 }
+
+// Refusal tells the MCP that the agent can act on the message.
+func (r refusal) Refusal() bool { return true }
+
+// agentError turns the errors an agent can act on into refusals; others
+// stay internal errors.
+func agentError(err error) error {
+	var r refusal
+	switch {
+	case err == nil || errors.As(err, &r):
+		return err
+	case errors.Is(err, ErrNoRepo), errors.Is(err, ErrNotConfigured), errors.Is(err, ErrBusy), errors.Is(err, ErrNotFound):
+		return refusal{err.Error()}
+	}
+	return err
+}
+
+// sandbox loads a sandbox and its project by the sandbox's ID, which comes
+// from its MCP token.
+func (s *Service) sandbox(ctx context.Context, sandboxID string) (db.Project, db.Sandbox, error) {
+	sb, err := s.Store.SandboxByID(ctx, sandboxID)
+	if err != nil {
+		return db.Project{}, sb, err
+	}
+	p, err := s.Store.ProjectByID(ctx, sb.ProjectID)
+	return p, sb, err
+}
+
+// PushRequestForSandbox is PushRequest for the MCP tool push_request.
+func (s *Service) PushRequestForSandbox(ctx context.Context, sandboxID, branch, repo string) (db.PushRequest, error) {
+	p, sb, err := s.sandbox(ctx, sandboxID)
+	if err != nil {
+		return db.PushRequest{}, err
+	}
+	r, err := s.PushRequest(ctx, p, sb, branch, repo)
+	return r, agentError(err)
+}
+
+// PushStatusForSandbox is Status for the MCP tool push_status.
+func (s *Service) PushStatusForSandbox(ctx context.Context, sandboxID, requestID string) (db.PushRequest, error) {
+	_, sb, err := s.sandbox(ctx, sandboxID)
+	if err != nil {
+		return db.PushRequest{}, err
+	}
+	r, err := s.Status(ctx, sb, requestID)
+	return r, agentError(err)
+}
+
+// CodeBundleForProject is CodeBundle for the tenant API, which knows the
+// project only by ID.
+func (s *Service) CodeBundleForProject(ctx context.Context, projectID, branch string, w io.Writer) (int64, error) {
+	p, err := s.Store.ProjectByID(ctx, projectID)
+	if err != nil {
+		return 0, err
+	}
+	return s.CodeBundle(ctx, p, branch, w)
+}

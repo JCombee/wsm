@@ -76,6 +76,7 @@ func (s *Server) newMCPServer() *sdk.Server {
 		InputSchema: serviceEnableInput,
 		Annotations: &sdk.ToolAnnotations{OpenWorldHint: &closedWorld},
 	}, s.serviceEnable)
+	s.addPushTools(srv)
 	return srv
 }
 

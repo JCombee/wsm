@@ -51,8 +51,10 @@ type Server struct {
 	// Services backs services_available, service_enable and the services
 	// of sandbox_info. Nil means no services: empty lists and a denial.
 	Services Services
-	Logf     func(format string, args ...any)
-	Version  string
+	// Pushes backs push_request and push_status; nil means a denial.
+	Pushes  Pushes
+	Logf    func(format string, args ...any)
+	Version string
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -221,7 +223,7 @@ func policyDeny(req rpcRequest) string {
 		return ""
 	}
 	switch req.ToolName {
-	case toolSandboxInfo, toolServicesAvailable, toolServiceEnable:
+	case toolSandboxInfo, toolServicesAvailable, toolServiceEnable, toolPushRequest, toolPushStatus:
 		return ""
 	default:
 		return "unknown tool"

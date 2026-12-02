@@ -183,6 +183,8 @@ func runProject(e env) error {
 		return tw.Flush()
 	case "block":
 		return runProjectBlock(e, c, args)
+	case "custody":
+		return runProjectCustody(e, c, args)
 	case "set":
 		if len(args) < 1 || strings.HasPrefix(args[0], "-") {
 			return usageError{"want a project, then --max-sandboxes N"}

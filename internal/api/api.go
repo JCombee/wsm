@@ -17,6 +17,7 @@ import (
 
 	"github.com/JCombee/wsm/internal/audit"
 	"github.com/JCombee/wsm/internal/broker"
+	"github.com/JCombee/wsm/internal/custody"
 	"github.com/JCombee/wsm/internal/db"
 	"github.com/JCombee/wsm/internal/sandbox"
 	"github.com/JCombee/wsm/internal/terminal"
@@ -129,6 +130,9 @@ type Server struct {
 	ControlRoomUserName func(uid int) string
 	// Tenants reports which tenant sockets are open; nil means none are.
 	Tenants TenantStatus
+	// Custody serves git custody: push requests and their review (ADR
+	// 0029); nil disables those routes.
+	Custody *custody.Service
 	// Audit is read by GET /v1/audit; nil disables it.
 	Audit *audit.Log
 	// Enroll creates a one-time passkey registration link; nil disables
@@ -171,6 +175,16 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{project}/controlroom", s.deleteControlRoom)
 	mux.HandleFunc("POST /v1/projects/{project}/image", s.projectImage)
 	mux.HandleFunc("GET /v1/projects/{project}/key", s.deployKey)
+	mux.HandleFunc("GET /v1/projects/{project}/custody", s.getCustody)
+	mux.HandleFunc("PUT /v1/projects/{project}/custody", s.setCustody)
+	mux.HandleFunc("GET /v1/projects/{project}/pushes", s.listPushes)
+	mux.HandleFunc("GET /v1/projects/{project}/pushes/{id}/diff", s.pushDiff)
+	mux.HandleFunc("POST /v1/projects/{project}/pushes/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
+		s.approvePush(w, r, origin)
+	})
+	mux.HandleFunc("POST /v1/projects/{project}/pushes/{id}/changes", func(w http.ResponseWriter, r *http.Request) {
+		s.requestChanges(w, r, origin)
+	})
 	mux.HandleFunc("GET /v1/projects/{project}/blocks", s.listBlocks)
 	mux.HandleFunc("PUT /v1/projects/{project}/blocks/{block}", s.setBlock)
 	mux.HandleFunc("DELETE /v1/projects/{project}/blocks/{block}", s.removeBlock)

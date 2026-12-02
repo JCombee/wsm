@@ -76,6 +76,8 @@ type Server struct {
 	// ArchiveLimits bound an archive from a sandbox; DefaultArchiveLimits
 	// when zero.
 	ArchiveLimits ArchiveLimits
+	// Code serves the code route; nil means it answers 404 (ADR 0029).
+	Code CodeSource
 
 	mu      sync.Mutex
 	tenants map[string]*tenantSocket // by project ID

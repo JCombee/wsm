@@ -150,7 +150,10 @@ func TestParseRoute(t *testing.T) {
 		{"POST", "/v1/tenant/sandboxes/tabc/restart", routeUnknown, "", 404},
 		{"GET", "/v1/projects", routeUnknown, "", 404},
 		{"GET", "/v1/tenant/projects/x/sandboxes", routeUnknown, "", 404},
-		{"GET", "/v1/tenant/code/bundle", routeUnknown, "", 404},
+		{"GET", "/v1/tenant/code/bundle", routeCode, "", 0},
+		{"POST", "/v1/tenant/code/bundle", routeCode, "", 405},
+		{"GET", "/v1/tenant/code", routeUnknown, "", 404},
+		{"GET", "/v1/tenant/code/bundle/x", routeUnknown, "", 404},
 	}
 	for _, tt := range tests {
 		route, id, status := parseRoute(tt.method, tt.path)

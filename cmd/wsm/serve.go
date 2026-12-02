@@ -18,6 +18,7 @@ import (
 	"github.com/JCombee/wsm/internal/auth"
 	"github.com/JCombee/wsm/internal/broker"
 	"github.com/JCombee/wsm/internal/controlroom"
+	"github.com/JCombee/wsm/internal/custody"
 	"github.com/JCombee/wsm/internal/dashboard"
 	"github.com/JCombee/wsm/internal/db"
 	"github.com/JCombee/wsm/internal/frontdoor"
@@ -153,10 +154,21 @@ func runServe(e env) error {
 
 	auditLog := audit.New(sqlDB)
 
+	// Git custody: code bundles for control rooms and push requests from
+	// sandboxes (ADR 0029). A request cannot survive a restart.
+	if n, err := store.FailRunningPushRequests(ctx); err != nil {
+		return fmt.Errorf("push requests: %w", err)
+	} else if n > 0 {
+		logger.Printf("push requests: %d marked failed after a restart", n)
+	}
+	custodySvc := &custody.Service{Store: store, Secrets: box, Mirrors: mirrors, Audit: auditLog,
+		Source: custody.PodmanSource{Podman: mgr.Podman, Container: sandbox.WorkContainer},
+		Limits: custody.DefaultLimits, Logf: logger.Printf}
+
 	// The tenant API: one socket per control room (ADR 0020). The sockets
 	// systemd kept are reused, so a control room's bind mount survives a
 	// restart of wsm; without systemd they are created anew.
-	tenantSrv := &tenant.Server{Backend: tenant.ManagerBackend{M: mgr}, Audit: auditLog, Logf: logger.Printf}
+	tenantSrv := &tenant.Server{Backend: tenant.ManagerBackend{M: mgr}, Audit: auditLog, Logf: logger.Printf, Code: custodySvc}
 	if fds := sdsocket.NewFDStore(); fds != nil {
 		tenantSrv.FDStore = fds
 	} else {
@@ -182,7 +194,7 @@ func runServe(e env) error {
 	}()
 
 	apiServer := &api.Server{Manager: mgr, Broker: brk, UserName: helper.UserName, Audit: auditLog,
-		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Logf: logger.Printf}
+		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Custody: custodySvc, Logf: logger.Printf}
 	var authSvc *auth.Service
 	if *dashHost != "" {
 		authSvc, err = auth.New(store, auth.Config{DashboardHost: *dashHost, PreviewDomain: *previewDomain,
@@ -202,7 +214,7 @@ func runServe(e env) error {
 	// The MCP server listens only on wsm0, which SetupWSM0 created above
 	// (ADR 0012). Without it there is no MCP, so wsm does not start.
 	mcpSrv := mcp.NewHTTPServer((&mcp.Server{
-		Store: store, Audit: auditLog, Services: brk, Logf: logger.Printf, Version: version,
+		Store: store, Audit: auditLog, Services: brk, Pushes: custodySvc, Logf: logger.Printf, Version: version,
 	}).Handler(), logger)
 	mcpLn, err := mcp.Listen(ctx)
 	if err != nil {
