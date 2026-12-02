@@ -102,6 +102,9 @@ type Whoami struct {
 	PeerGID uint32  `json:"peer_gid"`
 	PeerPID int32   `json:"peer_pid"`
 	Ceiling Ceiling `json:"ceiling"`
+	// BaseBranch is the project's base branch, which the code route
+	// serves; empty when the project has no repository (plan §6.4).
+	BaseBranch string `json:"base_branch,omitempty"`
 }
 
 // handler serves one control room's socket. The project comes from the
@@ -355,7 +358,15 @@ func (h *handler) whoami(rc *reqCtx, peer Peer) {
 		Project: p.Slug, PeerUID: peer.UID, PeerGID: peer.GID, PeerPID: peer.PID,
 		Ceiling: Ceiling{Image: sandbox.ProjectImage(p), CPUMillis: p.CPUMillis, MemBytes: p.MemBytes,
 			PidsLimit: p.PidsLimit, MaxSandboxes: p.MaxSandboxes},
+		BaseBranch: baseBranch(p),
 	})
+}
+
+func baseBranch(p db.Project) string {
+	if !p.HasRepo() {
+		return ""
+	}
+	return p.BaseBranch
 }
 
 func toView(p db.Project, sb db.Sandbox) Sandbox {

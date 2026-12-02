@@ -159,7 +159,12 @@ async function fakeTenant(t: TestContext): Promise<Fake | null> {
       return;
     }
     req.resume();
-    if (req.method === "GET" && url === "/v1/tenant/whoami") return send(res, 200, { project: "app", peer_uid: 60600, peer_gid: 60600, peer_pid: 1 });
+    if (req.method === "GET" && url === "/v1/tenant/whoami") return send(res, 200, { project: "app", peer_uid: 60600, peer_gid: 60600, peer_pid: 1, base_branch: "main" });
+    if (req.method === "GET" && url === "/v1/tenant/code/bundle?branch=main") {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      return res.end("# v2 git bundle\n");
+    }
+    if (req.method === "GET" && url.startsWith("/v1/tenant/code/bundle?")) return send(res, 404, { error: "no such branch" });
     if (req.method === "GET" && url === "/v1/tenant/sandboxes") return send(res, 200, [...known].map((id) => ({ id, status: "running", created_at: "2026-11-24T00:00:00Z" })));
     if (req.method === "POST" && url === "/v1/tenant/sandboxes") {
       known.add(CREATED);
@@ -220,7 +225,13 @@ const target = { sandbox: KNOWN };
 test("tenant client JSON routes", async (t) => {
   const f = await fakeTenant(t);
   if (!f) return;
-  assert.deepEqual(await f.client.whoami(), { project: "app", peerUid: 60600 });
+  assert.deepEqual(await f.client.whoami(), { project: "app", peerUid: 60600, baseBranch: "main" });
+  const bundle = await f.client.openCodeBundle("main", 5000);
+  const chunks: Buffer[] = [];
+  for await (const c of bundle) chunks.push(c as Buffer);
+  assert.equal(Buffer.concat(chunks).toString("utf8"), "# v2 git bundle\n");
+  await assert.rejects(f.client.openCodeBundle("nope", 5000), /code bundle: status 404: no such branch/);
+  await assert.rejects(f.client.openCodeBundle("../x", 5000), /invalid branch/);
   assert.deepEqual(await f.client.list(), [{ id: KNOWN, status: "running" }]);
   assert.deepEqual(await f.client.create(), { id: CREATED, status: "running" });
   assert.equal(await f.client.get("tzzzzzzzzzz"), null);

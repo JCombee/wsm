@@ -11,6 +11,8 @@
 //   body. wsm runs tar in the sandbox, checks every member and writes the
 //   archive out again (ADR 0027). Its end marker comes only when all went
 //   well; a failure after the first bytes breaks the stream.
+// - Code: GET /v1/tenant/code/bundle?branch=B streams a git bundle of one
+//   branch of the project's mirror (plan §6.4), at most 512 MiB.
 // - Everything that comes back is untrusted: sizes are capped and JSON is
 //   checked before use (invariant 8).
 import http from "node:http";
@@ -54,7 +56,14 @@ export interface TenantSandbox {
 export interface WhoAmI {
   project: string;
   peerUid: number;
+  /** The project's base branch; empty when the project has no repository. */
+  baseBranch: string;
 }
+
+/** BRANCH_RE is a conservative branch name: what the plugin asks wsm for. */
+export const BRANCH_RE = /^(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)(?!.*\/$)[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
+/** MAX_CODE_BUNDLE is wsm's cap on a code bundle. */
+export const MAX_CODE_BUNDLE = 512 * 1024 * 1024;
 
 export interface TenantExecSpec {
   argv: string[];
@@ -357,7 +366,14 @@ export class TenantClient {
     if (!isObject(b) || typeof b.project !== "string" || !PROJECT_RE.test(b.project) || typeof b.peer_uid !== "number") {
       throw new TenantError("tenant API whoami: malformed answer", 0);
     }
-    return { project: b.project, peerUid: b.peer_uid };
+    let baseBranch = "";
+    if (b.base_branch !== undefined) {
+      if (typeof b.base_branch !== "string" || !BRANCH_RE.test(b.base_branch)) {
+        throw new TenantError("tenant API whoami: malformed base branch", 0);
+      }
+      baseBranch = b.base_branch;
+    }
+    return { project: b.project, peerUid: b.peer_uid, baseBranch };
   }
 
   async list(): Promise<TenantSandbox[]> {
@@ -461,6 +477,54 @@ export class TenantClient {
         if (!answered) reject(e instanceof TenantError ? e : new TenantError(`tenant API: ${printable(e.message)}`, 0));
       });
       req.end(body);
+    });
+  }
+
+  /**
+   * openCodeBundle returns a git bundle of one branch of the project's mirror
+   * as a stream. A refusal before the stream is a TenantError; the stream
+   * fails when it stays idle for idleMs.
+   */
+  openCodeBundle(branch: string, idleMs: number): Promise<Readable> {
+    if (!BRANCH_RE.test(branch)) return Promise.reject(new TenantError("invalid branch", 0));
+    return new Promise((resolve, reject) => {
+      let answered = false;
+      const req = http.request({
+        socketPath: this.socketPath,
+        agent: false,
+        method: "GET",
+        path: `/v1/tenant/code/bundle?branch=${encodeURIComponent(branch)}`,
+        host: "tenant",
+        timeout: idleMs,
+      });
+      req.on("response", (res) => {
+        answered = true;
+        if (res.statusCode === 200) {
+          resolve(res);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (c: Buffer) => {
+          size += c.length;
+          if (size <= MAX_RESPONSE) chunks.push(c);
+        });
+        res.on("end", () => {
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            // The status says enough.
+          }
+          reject(TenantClient.fail("code bundle", { status: res.statusCode ?? 0, body: parsed }));
+        });
+        res.on("error", reject);
+      });
+      req.on("timeout", () => req.destroy(new TenantError("tenant API code bundle timed out", 0)));
+      req.on("error", (e) => {
+        if (!answered) reject(e instanceof TenantError ? e : new TenantError(`tenant API: ${printable(e.message)}`, 0));
+      });
+      req.end();
     });
   }
 

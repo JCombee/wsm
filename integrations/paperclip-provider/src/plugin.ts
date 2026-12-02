@@ -27,6 +27,7 @@ import type {
 import { parseConfig as parseStrict, type WsmConfig } from "./config.ts";
 import { DuplexChannels } from "./duplex.ts";
 import { describe, runExec, setTenantClient, type ExecLog, type ExecSpec } from "./exec.ts";
+import { Origin } from "./origin.ts";
 import { Sandboxes } from "./sandboxes.ts";
 import { syncIn, syncOut, type SyncContext } from "./sync.ts";
 import { TenantClient } from "./tenant.ts";
@@ -47,6 +48,16 @@ const log: ExecLog = {
 const tenant = new TenantClient();
 setTenantClient(tenant);
 const sandboxes = new Sandboxes(tenant, log);
+const origin = new Origin(tenant, log);
+
+/** refreshOrigin brings the local origin up to date; a failure leaves it as it was. */
+async function refreshOrigin(force: boolean): Promise<void> {
+  try {
+    await origin.refresh(force);
+  } catch (e) {
+    log.warn(`wsm origin refresh failed: ${errorText(e)}`);
+  }
+}
 const duplex = new DuplexChannels({
   sink: {
     data(hostRouteId, workerSessionId, chunk) {
@@ -104,6 +115,7 @@ const plugin = definePlugin({
   async setup(ctx) {
     pluginContext = ctx;
     ctx.logger.info("wsm wsm sandbox provider ready (tenant API)");
+    void refreshOrigin(true);
   },
 
   async onHealth() {
@@ -123,7 +135,13 @@ const plugin = definePlugin({
     try {
       parseConfig(params.config);
       const me = await tenant.whoami();
-      return { ok: true, summary: `wsm project ${me.project} through the tenant socket.`, metadata: { provider: "wsm", project: me.project } };
+      await refreshOrigin(false);
+      const o = origin.current;
+      return {
+        ok: true,
+        summary: `wsm project ${me.project} through the tenant socket.` + (o ? ` Origin ${o.branch} at ${o.tip.slice(0, 12)} in ${origin.dir}.` : ""),
+        metadata: { provider: "wsm", project: me.project, ...(o ? { origin: `file://${origin.dir}`, originBranch: o.branch, originTip: o.tip } : {}) },
+      };
     } catch (e) {
       return { ok: false, summary: errorText(e) };
     }
@@ -131,6 +149,8 @@ const plugin = definePlugin({
 
   async onEnvironmentAcquireLease(params: PluginEnvironmentAcquireLeaseParams): Promise<PluginEnvironmentLease> {
     parseConfig(params.config);
+    // Every run starts from the newest base branch (plan §6.4).
+    await refreshOrigin(false);
     const lease = await sandboxes.acquire();
     return {
       providerLeaseId: lease.leaseId,

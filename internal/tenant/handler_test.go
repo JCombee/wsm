@@ -88,8 +88,12 @@ func TestPeerCheck(t *testing.T) {
 		t.Fatalf("whoami: %d %s", w.Code, w.Body.String())
 	}
 	want := Ceiling{Image: "localhost/app:1", CPUMillis: 2000, MemBytes: 1 << 30, PidsLimit: 512, MaxSandboxes: 3}
-	if who.Project != "app" || who.PeerUID != crUID || who.Ceiling != want {
+	if who.Project != "app" || who.PeerUID != crUID || who.Ceiling != want || who.BaseBranch != "" {
 		t.Errorf("whoami %+v", who)
+	}
+	if got := baseBranch(db.Project{RepoURL: "git@h:a.git", BaseBranch: "trunk", DeployKeyPub: "ssh-ed25519 A",
+		DeployKeySealed: []byte{1}}); got != "trunk" {
+		t.Errorf("base branch of a project with a repository: %q", got)
 	}
 	if ev := e.lastEvent(t); ev.Tool != "tenant.whoami" || ev.Result != audit.ResultOK {
 		t.Errorf("whoami audit %+v", ev)
