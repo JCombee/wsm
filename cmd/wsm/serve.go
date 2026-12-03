@@ -35,33 +35,98 @@ import (
 	"github.com/JCombee/wsm/web"
 )
 
-// runServe implements "wsm serve": the manager, running as user wsm.
-func runServe(e env) error {
+// serveConfig is what "wsm serve" runs with, parsed and checked by
+// parseServeFlags.
+type serveConfig struct {
+	db, socket, helperSocket, keyFile, helperDir string
+	dashHost, dashAddr                           string
+	previewDomain, previewAddr                   string
+	boardDomain, boardAddr                       string
+	hookDomain, hookAddr                         string
+}
+
+// parseServeFlags parses and checks the flags of "wsm serve". wsm doctor
+// runs the same function on WSM_SERVE_FLAGS from wsm.env, so both agree on
+// what a valid configuration is. Errors are usage errors.
+func parseServeFlags(args []string) (serveConfig, error) {
+	var c serveConfig
 	fs := newFlags("serve")
-	dbPath := fs.String("db", defaultDB, "path to the manager database")
-	socket := fs.String("socket", api.DefaultSocket, "API socket, unless systemd passes one")
-	helperSocket := fs.String("helper-socket", helper.DefaultSocket, "wsm-helper socket")
-	keyFile := fs.String("secret-key", secret.DefaultKeyFile, "key file that seals deploy keys; created on first start")
-	dashHost := fs.String("dashboard-host", "", "host name of the dashboard, e.g. dash.example.com; empty: no dashboard")
-	dashAddr := fs.String("dashboard-addr", "127.0.0.1:8080", "loopback address the dashboard listens on, behind a TLS proxy")
-	previewDomain := fs.String("preview-domain", "", "domain of preview hosts, e.g. preview.example.net; empty: no previews")
-	previewAddr := fs.String("preview-addr", "127.0.0.1:8081", "loopback address the preview proxy listens on, behind a TLS proxy")
-	boardDomain := fs.String("board-domain", "", "domain of control-room boards, e.g. board.example.org; empty: no boards")
-	boardAddr := fs.String("board-addr", "127.0.0.1:8082", "loopback address the board proxy listens on, behind a TLS proxy")
-	hookDomain := fs.String("hook-domain", "", "domain of control-room webhooks, e.g. hooks.example.org; empty: no webhooks")
-	hookAddr := fs.String("hook-addr", "127.0.0.1:8083", "loopback address the webhook proxy listens on, behind a TLS proxy")
-	helperDir := fs.String("helper-dir", sandbox.DefaultHelperDir, "host directory with wsm-fs, mounted read-only into sandboxes")
-	if err := fs.Parse(e.args); err != nil {
-		return usageError{err.Error()}
+	fs.StringVar(&c.db, "db", defaultDB, "path to the manager database")
+	fs.StringVar(&c.socket, "socket", api.DefaultSocket, "API socket, unless systemd passes one")
+	fs.StringVar(&c.helperSocket, "helper-socket", helper.DefaultSocket, "wsm-helper socket")
+	fs.StringVar(&c.keyFile, "secret-key", secret.DefaultKeyFile, "key file that seals deploy keys; created on first start")
+	fs.StringVar(&c.dashHost, "dashboard-host", "", "host name of the dashboard, e.g. dash.example.com; empty: no dashboard")
+	fs.StringVar(&c.dashAddr, "dashboard-addr", "127.0.0.1:8080", "loopback address the dashboard listens on, behind a TLS proxy")
+	fs.StringVar(&c.previewDomain, "preview-domain", "", "domain of preview hosts, e.g. preview.example.net; empty: no previews")
+	fs.StringVar(&c.previewAddr, "preview-addr", "127.0.0.1:8081", "loopback address the preview proxy listens on, behind a TLS proxy")
+	fs.StringVar(&c.boardDomain, "board-domain", "", "domain of control-room boards, e.g. board.example.org; empty: no boards")
+	fs.StringVar(&c.boardAddr, "board-addr", "127.0.0.1:8082", "loopback address the board proxy listens on, behind a TLS proxy")
+	fs.StringVar(&c.hookDomain, "hook-domain", "", "domain of control-room webhooks, e.g. hooks.example.org; empty: no webhooks")
+	fs.StringVar(&c.hookAddr, "hook-addr", "127.0.0.1:8083", "loopback address the webhook proxy listens on, behind a TLS proxy")
+	fs.StringVar(&c.helperDir, "helper-dir", sandbox.DefaultHelperDir, "host directory with wsm-fs, mounted read-only into sandboxes")
+	if err := fs.Parse(args); err != nil {
+		return c, usageError{err.Error()}
 	}
 	if fs.NArg() != 0 {
-		return usageError{"unexpected arguments"}
+		return c, usageError{"unexpected arguments"}
 	}
-	if *previewDomain != "" && *dashHost == "" {
-		return usageError{"--preview-domain needs --dashboard-host"}
+	if c.previewDomain != "" && c.dashHost == "" {
+		return c, usageError{"--preview-domain needs --dashboard-host"}
 	}
-	if (*boardDomain != "" || *hookDomain != "") && *dashHost == "" {
-		return usageError{"--board-domain and --hook-domain need --dashboard-host"}
+	if (c.boardDomain != "" || c.hookDomain != "") && c.dashHost == "" {
+		return c, usageError{"--board-domain and --hook-domain need --dashboard-host"}
+	}
+	if c.dashHost == "" {
+		return c, nil
+	}
+	if err := (auth.Config{DashboardHost: c.dashHost, PreviewDomain: c.previewDomain,
+		BoardDomain: c.boardDomain, HookDomain: c.hookDomain}).Validate(); err != nil {
+		return c, usageError{err.Error()}
+	}
+	for _, l := range c.listeners() {
+		if err := checkLoopback(l.name, l.addr); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+
+// listener is one of the loopback HTTP listeners of "wsm serve".
+type listener struct{ name, domain, addr string }
+
+// listeners returns the loopback listeners this configuration turns on.
+func (c serveConfig) listeners() []listener {
+	if c.dashHost == "" {
+		return nil
+	}
+	out := []listener{{"dashboard", c.dashHost, c.dashAddr}}
+	for _, l := range []listener{{"preview", c.previewDomain, c.previewAddr},
+		{"board", c.boardDomain, c.boardAddr}, {"webhook", c.hookDomain, c.hookAddr}} {
+		if l.domain != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// checkLoopback allows only loopback listen addresses: TLS and the public
+// side belong to the proxy in front (plan section 7).
+func checkLoopback(name, addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return usageError{fmt.Sprintf("%s address %q: %v", name, addr, err)}
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || !ip.IsLoopback() {
+		return usageError{fmt.Sprintf("%s address %q: use a loopback address", name, addr)}
+	}
+	return nil
+}
+
+// runServe implements "wsm serve": the manager, running as user wsm.
+func runServe(e env) error {
+	cfg, err := parseServeFlags(e.args)
+	if err != nil {
+		return err
 	}
 	logger := log.New(e.stderr, "", 0)
 	ctx := e.ctx
@@ -78,7 +143,7 @@ func runServe(e env) error {
 		}
 	}()
 
-	sqlDB, err := db.Open(ctx, *dbPath)
+	sqlDB, err := db.Open(ctx, cfg.db)
 	if err != nil {
 		return err
 	}
@@ -86,7 +151,7 @@ func runServe(e env) error {
 
 	// The key file is created on the first start (0600, in the state
 	// directory) and must keep that mode and size afterwards.
-	key, err := secret.LoadOrCreateKey(*keyFile)
+	key, err := secret.LoadOrCreateKey(cfg.keyFile)
 	if err != nil {
 		return err
 	}
@@ -101,7 +166,7 @@ func runServe(e env) error {
 		return err
 	}
 
-	hc := &helper.Client{Socket: *helperSocket}
+	hc := &helper.Client{Socket: cfg.helperSocket}
 	// Sandboxes must never run without the egress rules, so the manager
 	// does not start without them.
 	if err := hc.SetupWSM0(ctx); err != nil {
@@ -112,9 +177,9 @@ func runServe(e env) error {
 	}
 
 	store := db.NewStore(sqlDB)
-	host := sandbox.Host{PreviewDomain: *previewDomain, HelperDir: *helperDir, BoardDomain: *boardDomain, HookDomain: *hookDomain}
+	host := sandbox.Host{PreviewDomain: cfg.previewDomain, HelperDir: cfg.helperDir, BoardDomain: cfg.boardDomain, HookDomain: cfg.hookDomain}
 	// A bind mount of a missing directory would make every sandbox fail.
-	if _, err := os.Stat(filepath.Join(*helperDir, "wsm-fs")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg.helperDir, "wsm-fs")); err != nil {
 		logger.Printf("file helper: %v; sandboxes get no file access from the dashboard", err)
 		host.HelperDir = ""
 	}
@@ -194,11 +259,16 @@ func runServe(e env) error {
 	}()
 
 	apiServer := &api.Server{Manager: mgr, Broker: brk, UserName: helper.UserName, Audit: auditLog,
-		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Custody: custodySvc, Logf: logger.Printf}
+		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Custody: custodySvc, Logf: logger.Printf,
+		Version: version}
+	if cfg.dashHost != "" {
+		apiServer.Host = api.HostInfo{DashboardHost: cfg.dashHost, PreviewDomain: cfg.previewDomain,
+			BoardDomain: cfg.boardDomain, HookDomain: cfg.hookDomain}
+	}
 	var authSvc *auth.Service
-	if *dashHost != "" {
-		authSvc, err = auth.New(store, auth.Config{DashboardHost: *dashHost, PreviewDomain: *previewDomain,
-			BoardDomain: *boardDomain, HookDomain: *hookDomain}, logger.Printf)
+	if cfg.dashHost != "" {
+		authSvc, err = auth.New(store, auth.Config{DashboardHost: cfg.dashHost, PreviewDomain: cfg.previewDomain,
+			BoardDomain: cfg.boardDomain, HookDomain: cfg.hookDomain}, logger.Printf)
 		if err != nil {
 			return usageError{err.Error()}
 		}
@@ -221,7 +291,7 @@ func runServe(e env) error {
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)
 	}
-	ln, err := passed.Listen("wsm.socket", *socket, 0o660)
+	ln, err := passed.Listen("wsm.socket", cfg.socket, 0o660)
 	if err != nil {
 		mcpLn.Close()
 		return err
@@ -233,19 +303,19 @@ func runServe(e env) error {
 	logger.Printf("wsm %s serving the api on %s and mcp on %s", version, ln.Addr(), mcpLn.Addr())
 	if authSvc != nil {
 		dashSrv := &http.Server{
-			Handler:           dashboard.Handler(authSvc, apiServer.DashboardHandler(), web.Dist(), *dashHost),
+			Handler:           dashboard.Handler(authSvc, apiServer.DashboardHandler(), web.Dist(), cfg.dashHost),
 			ReadHeaderTimeout: 10 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 			MaxHeaderBytes:    64 << 10,
 			ErrorLog:          logger,
 		}
-		if err := serveTCP(ctx, dashSrv, *dashAddr, errc, "dashboard"); err != nil {
+		if err := serveTCP(ctx, dashSrv, cfg.dashAddr, errc, "dashboard"); err != nil {
 			return err
 		}
 		servers = append(servers, dashSrv)
-		logger.Printf("dashboard for https://%s on %s", *dashHost, *dashAddr)
+		logger.Printf("dashboard for https://%s on %s", cfg.dashHost, cfg.dashAddr)
 	}
-	if authSvc != nil && *previewDomain != "" {
+	if authSvc != nil && cfg.previewDomain != "" {
 		prx := preview.New(authSvc, previewTarget(store), logger.Printf)
 		prvSrv := &http.Server{
 			Handler:           prx,
@@ -254,11 +324,11 @@ func runServe(e env) error {
 			MaxHeaderBytes:    preview.MaxHeaderBytes,
 			ErrorLog:          logger,
 		}
-		if err := serveTCP(ctx, prvSrv, *previewAddr, errc, "preview"); err != nil {
+		if err := serveTCP(ctx, prvSrv, cfg.previewAddr, errc, "preview"); err != nil {
 			return err
 		}
 		servers = append(servers, prvSrv)
-		logger.Printf("previews for *.%s on %s", *previewDomain, *previewAddr)
+		logger.Printf("previews for *.%s on %s", cfg.previewDomain, cfg.previewAddr)
 	}
 	// The front door (ADR 0028): boards behind the passkey login, webhooks
 	// on Paperclip's webhook routes only.
@@ -266,11 +336,11 @@ func runServe(e env) error {
 		name, domain, addr string
 		handler            func() http.Handler
 	}{
-		{"board", *boardDomain, *boardAddr, func() http.Handler {
+		{"board", cfg.boardDomain, cfg.boardAddr, func() http.Handler {
 			return frontdoor.NewBoard(authSvc, frontDoorTarget(mgr), nil, logger.Printf)
 		}},
-		{"webhook", *hookDomain, *hookAddr, func() http.Handler {
-			return frontdoor.NewHooks(*hookDomain, frontDoorTarget(mgr), nil, nil, logger.Printf)
+		{"webhook", cfg.hookDomain, cfg.hookAddr, func() http.Handler {
+			return frontdoor.NewHooks(cfg.hookDomain, frontDoorTarget(mgr), nil, nil, logger.Printf)
 		}},
 	} {
 		if authSvc == nil || fd.domain == "" {
@@ -340,12 +410,8 @@ func openTenants(ctx context.Context, store *db.Store, srv *tenant.Server, logge
 // serveTCP serves srv on a loopback TCP address. Only loopback is allowed:
 // TLS and the public side belong to the proxy in front (plan section 7).
 func serveTCP(ctx context.Context, srv *http.Server, addr string, errc chan<- error, name string) error {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return usageError{fmt.Sprintf("%s address %q: %v", name, addr, err)}
-	}
-	if ip, err := netip.ParseAddr(host); err != nil || !ip.IsLoopback() {
-		return usageError{fmt.Sprintf("%s address %q: use a loopback address", name, addr)}
+	if err := checkLoopback(name, addr); err != nil {
+		return err
 	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {

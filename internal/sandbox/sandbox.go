@@ -902,3 +902,20 @@ func (m *Manager) ShellTarget(ctx context.Context, projectSlug, slug string) (*p
 	}
 	return m.Podman(p.LinuxUID), WorkContainer(sb.ID), nil
 }
+
+// ImagePresent reports whether the image of a project's sandboxes is in
+// its user's Podman storage. It only looks: nothing is pulled or built.
+func (m *Manager) ImagePresent(ctx context.Context, projectSlug string) (ref string, present bool, err error) {
+	p, err := m.Store.ProjectBySlug(ctx, projectSlug)
+	if err != nil {
+		return "", false, err
+	}
+	pc := m.Podman(p.LinuxUID)
+	defer pc.Close()
+	ref = ProjectImage(p)
+	present, err = pc.ImageExists(ctx, ref)
+	if err != nil {
+		return ref, false, fmt.Errorf("image of project %s: %w", p.Slug, err)
+	}
+	return ref, present, nil
+}

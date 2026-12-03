@@ -87,6 +87,15 @@ func ValidHost(h string) bool {
 	return true
 }
 
+// Validate checks the dashboard host and the optional domains, as New does.
+// wsm doctor uses it to check wsm.env without starting anything.
+func (c Config) Validate() error {
+	if !ValidHost(c.DashboardHost) {
+		return fmt.Errorf("dashboard host %q: use a lowercase DNS name without port", c.DashboardHost)
+	}
+	return c.checkDomains()
+}
+
 // checkDomains validates the optional domains. They must be pairwise
 // apart: no domain equals another, or lies under it, and none holds the
 // dashboard host. Tokens and sessions for previews and boards share
@@ -140,10 +149,7 @@ type ceremony struct {
 
 // New returns a Service for cfg.
 func New(store *db.Store, cfg Config, logf func(format string, args ...any)) (*Service, error) {
-	if !ValidHost(cfg.DashboardHost) {
-		return nil, fmt.Errorf("dashboard host %q: use a lowercase DNS name without port", cfg.DashboardHost)
-	}
-	if err := cfg.checkDomains(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	origin := "https://" + cfg.DashboardHost

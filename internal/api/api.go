@@ -143,6 +143,9 @@ type Server struct {
 	// action that needs step-up from the dashboard.
 	StepUp func(r *http.Request, scope string) bool
 	Logf   func(format string, args ...any)
+	// Version and Host are reported by GET /v1/status (ADR 0032).
+	Version string
+	Host    HostInfo
 }
 
 func (s *Server) logf(format string, args ...any) {
@@ -161,7 +164,9 @@ func (s *Server) DashboardHandler() http.Handler { return s.handler(db.OriginDas
 
 func (s *Server) handler(origin string) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/status", s.status)
 	mux.HandleFunc("GET /v1/projects", s.listProjects)
+	mux.HandleFunc("GET /v1/projects/{project}/status", s.projectStatus)
 	mux.HandleFunc("POST /v1/projects", s.createProject)
 	mux.HandleFunc("PATCH /v1/projects/{project}", s.updateProject)
 	mux.HandleFunc("DELETE /v1/projects/{project}", s.deleteProject)
