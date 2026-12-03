@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"slices"
 	"strings"
@@ -91,6 +92,25 @@ func (r *runner) checkEnv(context.Context) []Result {
 			"no --board-domain or --hook-domain: control-room boards or webhooks are not reachable (ADR 0028)"))
 	}
 	return append(out, checkRegistrable(cfg)...)
+}
+
+// checkFrontend: this wsm binary embeds the dashboard frontend, which
+// "make web" builds and "make build" embeds. Without it the dashboard only
+// asks for make web, so nobody can enroll a passkey or open a board.
+func (r *runner) checkFrontend(context.Context) []Result {
+	if r.cfg.Frontend != nil {
+		if _, err := fs.Stat(r.cfg.Frontend, "index.html"); err == nil {
+			return one(ok("frontend", "this wsm binary embeds the dashboard frontend"))
+		}
+	}
+	fix := "make web && make build && sudo deploy/install.sh --bin bin"
+	if _, err := r.sys.LookPath("npm"); err != nil {
+		fix = "sudo apt-get install -y nodejs npm, then " + fix + " (npm is not installed)"
+	}
+	if r.serve != nil && r.serve.DashboardHost != "" {
+		return one(fail("frontend", fix, "this wsm binary has no dashboard frontend: the dashboard cannot enroll passkeys or open boards"))
+	}
+	return one(warn("frontend", fix, "this wsm binary has no dashboard frontend; you need it once you turn on the dashboard"))
 }
 
 // registrable approximates a name's registrable domain by its last two

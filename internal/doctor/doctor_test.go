@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 
 	"github.com/JCombee/wsm/internal/api"
 	"github.com/JCombee/wsm/internal/helper"
@@ -251,8 +252,15 @@ func fakeServeFlags(args []string) (ServeConfig, error) {
 	return c, nil
 }
 
+// builtFrontend is a dashboard frontend as make web leaves it.
+var builtFrontend = fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}}
+
 func run(sys *fakeSys, a *fakeAPI, project string) []Result {
-	cfg := Config{Sys: sys, ParseServeFlags: fakeServeFlags, Version: "v1", Project: project}
+	return runWith(sys, a, project, builtFrontend)
+}
+
+func runWith(sys *fakeSys, a *fakeAPI, project string, frontend fs.FS) []Result {
+	cfg := Config{Sys: sys, ParseServeFlags: fakeServeFlags, Version: "v1", Project: project, Frontend: frontend}
 	if a != nil {
 		cfg.API = a
 	}
@@ -443,6 +451,47 @@ func TestChecks(t *testing.T) {
 	}
 }
 
+func TestFrontend(t *testing.T) {
+	gitkeep := fstest.MapFS{".gitkeep": {}}
+	tests := []struct {
+		name     string
+		sys      func(*fakeSys)
+		frontend fs.FS
+		want     Status
+		fixHas   string
+	}{
+		{name: "built", frontend: builtFrontend, want: OK},
+		{name: "not built, dashboard on", frontend: gitkeep, want: Fail, fixHas: "make web"},
+		{name: "nil", frontend: nil, want: Fail, fixHas: "make web"},
+		{name: "no npm", sys: func(f *fakeSys) { f.paths["npm"] = false }, frontend: gitkeep, want: Fail, fixHas: "apt-get install -y nodejs npm"},
+		{name: "not built, CLI only", sys: func(f *fakeSys) { f.files[EnvFile] = "WSM_SERVE_FLAGS=\n" }, frontend: gitkeep, want: Warn, fixHas: "make web"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sys := healthy()
+			sys.paths["npm"] = true
+			if tt.sys != nil {
+				tt.sys(sys)
+			}
+			var r Result
+			for _, x := range runWith(sys, healthyAPI(), "", tt.frontend) {
+				if x.ID == "frontend" {
+					r = x
+				}
+			}
+			if r.Status != tt.want || !strings.Contains(r.Fix, tt.fixHas) {
+				t.Errorf("frontend = %+v, want %s with fix containing %q", r, tt.want, tt.fixHas)
+			}
+			if tt.name == "built" || tt.name == "no npm" {
+				return
+			}
+			if strings.Contains(r.Fix, "apt-get") {
+				t.Errorf("fix %q asks to install npm, which is there", r.Fix)
+			}
+		})
+	}
+}
+
 func TestParseEnvFile(t *testing.T) {
 	tests := []struct {
 		in, want string
@@ -525,7 +574,8 @@ func TestNoSecrets(t *testing.T) {
 	sys.files[EnvFile] += "SOME_TOKEN=supersecret\n"
 	reads := map[string]bool{}
 	rec := &recordingSys{fakeSys: sys, reads: reads}
-	rs := Run(context.Background(), Config{Sys: rec, API: healthyAPI(), ParseServeFlags: fakeServeFlags, Version: "v1", Project: "app"})
+	rs := Run(context.Background(), Config{Sys: rec, API: healthyAPI(), ParseServeFlags: fakeServeFlags, Version: "v1", Project: "app",
+		Frontend: builtFrontend})
 	var b bytes.Buffer
 	if err := WriteJSON(&b, "v1", rs); err != nil {
 		t.Fatal(err)

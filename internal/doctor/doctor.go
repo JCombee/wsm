@@ -109,6 +109,9 @@ type Config struct {
 	Version string
 	// Project adds the checks of that project when set.
 	Project string
+	// Frontend is the dashboard frontend embedded in this binary; nil
+	// counts as not built.
+	Frontend fs.FS
 }
 
 // Fixed paths and names of an installation (deploy/install.sh).
@@ -129,7 +132,7 @@ func Run(ctx context.Context, cfg Config) []Result {
 	r := &runner{cfg: cfg, sys: cfg.Sys}
 	for _, check := range []func(context.Context) []Result{
 		r.checkOS, r.checkCgroups, r.checkPackages, r.checkUserns, r.checkHidepid,
-		r.checkAccounts, r.checkFiles, r.checkEnv, r.checkSystemd, r.checkNftables,
+		r.checkAccounts, r.checkFiles, r.checkEnv, r.checkFrontend, r.checkSystemd, r.checkNftables,
 		r.checkSubIDs, r.checkDisk, r.checkDNS, r.checkDomains, r.checkProxy,
 		r.checkAPI, r.checkPasskey, r.checkControlRoomImages,
 	} {

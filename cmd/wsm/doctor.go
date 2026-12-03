@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/JCombee/wsm/internal/doctor"
+	"github.com/JCombee/wsm/web"
 )
 
 // runDoctor implements "wsm doctor": a read-only check of the host and,
@@ -22,6 +23,7 @@ func runDoctor(e env) error {
 		ParseServeFlags: doctorServeFlags,
 		Version:         version,
 		Project:         *project,
+		Frontend:        web.Dist(),
 	})
 	write := doctor.WriteText
 	if *asJSON {

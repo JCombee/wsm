@@ -85,6 +85,21 @@ Without `--dashboard-host`, wsm runs for the CLI only (`WARN`). Without
 not reachable. Two names sharing a registrable domain give a `WARN`; see
 [domains and TLS](./domains-and-tls).
 
+### frontend
+
+The dashboard frontend is built by `make web` (Node.js and npm) and
+embedded by `make build`. A binary built without it serves a dashboard
+that only asks for `make web`, so nobody can enroll a passkey or open a
+board. With a dashboard configured that is a `FAIL`, otherwise a `WARN`.
+Doctor checks the binary it runs as, so run the installed `wsm doctor`
+after an install. Fix:
+
+```sh
+sudo apt-get install -y nodejs npm   # when npm is missing
+make web && make build
+sudo deploy/install.sh --bin bin
+```
+
 ### wsm-helper.socket, wsm.socket, wsm.service, socket
 
 The units must be enabled and active, and `/run/wsm/api.sock` and
