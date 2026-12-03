@@ -373,6 +373,9 @@ func (r *runner) checkSystemd(ctx context.Context) []Result {
 		fix := "sudo systemctl enable --now " + unit + "; see journalctl -u wsm -u wsm-helper"
 		if enabled == "" || enabled == "not-found" {
 			fix = installFix
+			if unit == "wsm.service" {
+				r.notInstalled = true
+			}
 		}
 		switch {
 		case active != "active":
@@ -386,7 +389,11 @@ func (r *runner) checkSystemd(ctx context.Context) []Result {
 	for _, sock := range []string{APISocket, HelperSocket} {
 		st, err := r.sys.Stat(sock)
 		if err != nil || st.Mode.Type() != fs.ModeSocket {
-			out = append(out, fail("socket", "sudo systemctl restart wsm-helper.socket wsm.socket", "%s does not exist", sock))
+			fix := "sudo systemctl restart wsm-helper.socket wsm.socket"
+			if r.notInstalled {
+				fix = installFix
+			}
+			out = append(out, fail("socket", fix, "%s does not exist", sock))
 		} else {
 			out = append(out, ok("socket", "%s exists", sock))
 		}
@@ -401,7 +408,11 @@ func (r *runner) checkNftables(ctx context.Context) []Result {
 	}
 	args := append([]string{"list", "table"}, strings.Fields(netpolicy.Table)...)
 	if _, err := r.sys.Run(ctx, "nft", args...); err != nil {
-		return one(fail("nftables", "sudo systemctl restart wsm (it loads the base rules at start); see journalctl -u wsm -u wsm-helper",
+		fix := "sudo systemctl restart wsm (it loads the base rules at start); see journalctl -u wsm -u wsm-helper"
+		if r.notInstalled {
+			fix = installFix
+		}
+		return one(fail("nftables", fix,
 			"table %s is not loaded: sandboxes would run without egress rules", netpolicy.Table))
 	}
 	return one(ok("nftables", "table %s is loaded", netpolicy.Table))

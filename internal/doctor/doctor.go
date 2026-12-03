@@ -149,10 +149,12 @@ type runner struct {
 
 	serve     *ServeConfig // nil when wsm.env has no valid flags
 	wsmActive bool
-	api       API    // set once the API answered
-	apiSkip   string // why the API checks are skipped
-	passwd    map[string]int
-	groups    map[string]group
+	// notInstalled is set when systemd does not know wsm.service.
+	notInstalled bool
+	api          API    // set once the API answered
+	apiSkip      string // why the API checks are skipped
+	passwd       map[string]int
+	groups       map[string]group
 }
 
 type group struct {

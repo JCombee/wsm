@@ -338,6 +338,16 @@ func TestChecks(t *testing.T) {
 			f.cmds["systemctl is-active wsm-helper.socket"] = "inactive\n"
 			delete(f.cmds, "systemctl is-enabled wsm-helper.socket")
 		}, id: "wsm-helper.socket", want: Fail, fixHas: "install.sh"},
+		{name: "not installed: socket fix", sys: func(f *fakeSys) {
+			f.cmds["systemctl is-active wsm.service"] = "inactive\n"
+			delete(f.cmds, "systemctl is-enabled wsm.service")
+			delete(f.stats, APISocket)
+		}, id: "socket", want: Fail, fixHas: "install.sh"},
+		{name: "not installed: nft fix", sys: func(f *fakeSys) {
+			f.cmds["systemctl is-active wsm.service"] = "inactive\n"
+			delete(f.cmds, "systemctl is-enabled wsm.service")
+			delete(f.cmds, "nft list table inet wsm")
+		}, id: "nftables", want: Fail, fixHas: "install.sh"},
 		{name: "no systemd", sys: func(f *fakeSys) { delete(f.cmds, "systemctl is-active wsm.socket") }, id: "wsm.socket", want: Fail, findHas: "cannot ask systemd"},
 		{name: "no nft table", sys: func(f *fakeSys) { delete(f.cmds, "nft list table inet wsm") }, id: "nftables", want: Fail, fixHas: "restart wsm"},
 		{name: "nft as user", sys: func(f *fakeSys) { f.uid = 1000 }, id: "nftables", want: Skip, findHas: "run as root"},
