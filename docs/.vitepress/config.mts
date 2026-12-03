@@ -39,11 +39,14 @@ export default defineConfig({
           items: [
             { text: 'Introduction', link: '/guide/introduction' },
             { text: 'Install', link: '/guide/install' },
+            { text: 'Domains and TLS', link: '/guide/domains-and-tls' },
             { text: 'First project', link: '/guide/first-project' },
+            { text: 'Paperclip', link: '/guide/paperclip' },
             { text: 'Dashboard and previews', link: '/dashboard' },
             { text: 'Agents and MCP', link: '/guide/agents' },
             { text: 'Services', link: '/guide/services' },
             { text: 'Workspace images', link: '/guide/images' },
+            { text: 'Troubleshooting', link: '/guide/troubleshooting' },
           ],
         },
         {

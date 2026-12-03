@@ -28,8 +28,10 @@ port are fixed once the project exists; there is no command to change them.
 wsm project key shop
 ```
 
-prints the public key. Add it to the repository as a **read-only** deploy
-key before the first sandbox starts.
+prints the public key. Add it to the repository as a deploy key before the
+first sandbox starts: **read-only** is enough to seed sandboxes, but give it
+**write access** if agents will push through
+[push requests](./paperclip#_7-push-requests).
 
 ## 3. Allow services (optional)
 

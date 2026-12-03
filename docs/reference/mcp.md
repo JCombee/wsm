@@ -32,6 +32,31 @@ Enables a service for this sandbox and returns its connection details.
 - Calling it again with the same tag returns the same details.
 - Asking `redis` for another tag replaces it, and its data is lost.
 
+## push_request
+
+Asks wsm to push a branch of this sandbox to the project's repository
+([ADR 0029](../adr/0029-push-requests)).
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `branch` | string | yes | The local branch to push. |
+| `repo` | string | no | The repository's directory relative to `/workspace`; omit for `/workspace` itself. |
+
+wsm takes the commits out of the sandbox as a git bundle, re-signs them
+with the owner's key and pushes them to `agent/<this sandbox>`; base
+branches are never pushed. Changes to sensitive paths wait for the owner's
+review. Commit hashes on the remote differ from the sandbox's, because of
+the re-signing.
+
+## push_status
+
+Read-only. Shows the state of a push request of this sandbox, and the
+owner's comment when they asked for changes.
+
+| Argument | Type | Required | Meaning |
+|---|---|---|---|
+| `request` | string | no | A request ID from `push_request`; omit for this sandbox's latest request. |
+
 ## Audit
 
 Every request to the MCP server, including denied and malformed ones,
