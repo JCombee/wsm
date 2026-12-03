@@ -33,12 +33,17 @@ This README is the short path. The full guide is in [`docs/`](docs/index.md)
 ## 1. Build and check the host
 
 ```sh
+sudo apt-get install -y golang-go nodejs npm   # or Go from go.dev
 git clone https://github.com/JCombee/wsm.git
 cd wsm
 make web      # dashboard frontend (Node.js + npm)
 make build    # bin/wsm, bin/wsm-helper, bin/wsm-fs (static)
 bin/wsm doctor
 ```
+
+Run `make web` before `make build`: `bin/wsm` embeds the frontend. Without
+it the dashboard only says that the frontend is not built. Until the
+install, `wsm` is not on your `PATH`; use `bin/wsm`.
 
 `wsm doctor` only reads; it changes nothing. It prints `OK`, `WARN`, `FAIL`
 or `SKIP` per check, and a `fix:` line for every problem.
@@ -70,6 +75,9 @@ reboot:
 sudo systemctl restart systemd-logind
 sudo deploy/install.sh --bin bin
 ```
+
+On a machine with a graphical session, reboot instead: restarting logind
+ends that session.
 
 Log out and back in, so your shell has group `wsm-admin`, then:
 
