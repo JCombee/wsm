@@ -49,7 +49,7 @@ is lost. Later passkeys can be added the same way.
 ## 5. Previews
 
 Give a project the port its app listens on: `wsm project create ...
---app-port 3000`. Every sandbox created afterwards publishes that port on
+--app-port 3000`. It can only be set when the project is created. Every sandbox created afterwards publishes that port on
 `127.0.0.1`, and gets `WSM_PREVIEW_URL`
 (`https://<sandbox>--<project>.<preview domain>/`). The app must listen on
 `0.0.0.0`. Opening the preview sends the browser once through the dashboard,

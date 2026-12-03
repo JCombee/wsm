@@ -5,7 +5,10 @@ Each one meets the requirements of plan section 3.8:
 
 - `tmux`, `git` and `bash` are installed;
 - user 1000 exists, with home `/home/agent`;
-- the image runs as that user and keeps running (`sleep infinity`).
+- the main process keeps running. wsm always starts the container as
+  `1000:1000`, whatever `USER` the image sets. When the image has neither
+  `CMD` nor `ENTRYPOINT`, wsm runs `sleep infinity`; otherwise the image's
+  own command must not exit, or the sandbox stops.
 
 | Example | App port | Notes |
 |---|---|---|

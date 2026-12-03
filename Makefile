@@ -12,7 +12,7 @@ export STATICCHECK_CACHE ?= $(shell $(GO) env GOCACHE)/staticcheck
 
 export CGO_ENABLED := 0
 
-.PHONY: build web test lint isolation-build isolation-test clean
+.PHONY: build web docs docs-dev test lint isolation-build isolation-test clean
 
 # build embeds whatever is in web/dist: the frontend after "make web", or
 # nothing (the dashboard then asks for make web).
@@ -24,6 +24,14 @@ build:
 # web builds the dashboard frontend into web/dist (needs Node.js and npm).
 web:
 	cd web && npm ci && npm run build
+
+# docs builds the documentation site into docs/.vitepress/dist (needs
+# Node.js and npm); docs-dev serves it with live reload.
+docs:
+	cd docs && npm ci && npm run build
+
+docs-dev:
+	cd docs && npm ci && npm run dev
 
 test:
 	$(GO) test -count=1 ./...
