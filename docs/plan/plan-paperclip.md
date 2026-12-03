@@ -764,7 +764,7 @@ Spike S3 is klaar: go voor P1 (`spikes/06-tenant-api/FINDINGS.md`). De eigenaar 
 
 - Kan Paperclip workspace-services voor sandbox-omgevingen in de sandbox starten, in plaats van op de server? (E9)
 - Is lokale uitvoering per instantie uit te zetten zonder patch? (E11)
-- Hoe bereiken MCP-gatewaycalls van een agent de regiekamer: via de bridge of anders?
+- Hoe bereiken MCP-gatewaycalls van een agent de regiekamer: via de bridge of anders? *In Paperclip 2026.1117.0 niet: de bridge kent geen MCP-route en de URL's wijzen naar de publieke board-URL. wsm houdt dat dicht; zie ADR 0031.*
 - Hoe roept Paperclip git aan op bundles van agents: met hooks, fsmonitor en submodules uit?
 - Kan Paperclip een login van een vertrouwde proxy aannemen, zodat de dubbele login verdwijnt?
 - Hoe rendert het board Markdown van agents: zonder ruwe HTML?
