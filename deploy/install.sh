@@ -236,6 +236,15 @@ else
 	PROC_PENDING=1
 fi
 
+# run_doctor shows what is still missing (ADR 0032). It only reads, and its
+# FAILs do not stop this script: right after a first install, hidepid can
+# still wait for systemd-logind, and DNS, TLS and the passkey are for the
+# owner to set up.
+run_doctor() {
+	log "checking the installation: wsm doctor"
+	/usr/local/bin/wsm doctor || true
+}
+
 log "starting wsm"
 systemctl enable --now wsm-helper.socket wsm.socket
 systemctl enable wsm-helper.service wsm.service
@@ -247,10 +256,13 @@ for _ in $(seq 1 30); do
 		log "wsm is running; base rules loaded"
 		if [[ -n $PROC_PENDING ]]; then
 			log "reboot to hide other users' processes: systemd-logind gets group wsm-proc at its next start (ADR 0022)"
+			log "or, without a reboot: systemctl restart systemd-logind, then run this script again"
 		fi
+		run_doctor
 		exit 0
 	fi
 	sleep 1
 done
 echo "install.sh: wsm did not come up; see journalctl -u wsm -u wsm-helper" >&2
+run_doctor
 exit 1
