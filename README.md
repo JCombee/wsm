@@ -30,10 +30,35 @@ This README is the short path. The full guide is in [`docs/`](docs/index.md)
   Node.js with npm.
 - **Outbound internet** for apt, image pulls and builds.
 
+### Packages on a fresh Ubuntu install
+
+Everything a fresh Ubuntu 26.04 install needs, in the order you need it:
+
+| Step | Packages | Who installs them |
+|---|---|---|
+| 1. Build | `git make golang-go nodejs npm` | you |
+| 2. Install | `podman passt uidmap dbus-user-session catatonit git openssh-client nftables iproute2 systemd` | `deploy/install.sh` |
+| 3. TLS | `caddy` | you |
+
+In one go, for steps 1 and 3:
+
+```sh
+sudo add-apt-repository -y universe   # podman, passt, catatonit and caddy live here
+sudo apt-get update
+sudo apt-get install -y git make golang-go nodejs npm caddy
+```
+
+`install.sh` installs the step 2 packages itself; skip that with
+`--no-packages` only if you install them yourself. For wildcard
+certificates through DNS-01, Caddy needs a build with your DNS provider's
+plugin instead of the apt package (see
+[domains and TLS](docs/guide/domains-and-tls.md)). Building on another
+machine? Then the server needs neither Go nor Node.js: copy the checkout,
+with `bin/`, over.
+
 ## 1. Build and check the host
 
 ```sh
-sudo apt-get install -y golang-go nodejs npm   # or Go from go.dev
 git clone https://github.com/JCombee/wsm.git
 cd wsm
 make web      # dashboard frontend (Node.js + npm)
