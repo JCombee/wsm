@@ -29,7 +29,8 @@ Security invariant 2 says that no tool of the sandbox MCP accepts a project or s
 
 ## Consequences
 
-- Whoever holds an admin token can create projects, control rooms and sandboxes, within the existing limits (`max_sandboxes` and the rest of the ceiling), and can start and stop them. They cannot widen the ceiling, read secrets or delete anything.
+- Whoever holds an admin token can create projects, control rooms and sandboxes and start and stop them, with the validation and limits the CLI has. They cannot delete anything, change blocks, egress or custody, or read secrets. One tool, `controlroom_images`, approves image IDs for a control room as the CLI does (invariant 16); the owner chose to include it, and it only accepts well-formed image IDs, as the CLI does.
+- The tools run the CLI's own API handlers in-process (`api.Server.NewLocalClient`), so the sandboxes they create get origin `cli`, and validation cannot drift from the CLI's.
 - Sandboxes and control rooms have no network path to `127.0.0.1:8084` or to the host's addresses on that port; an isolation test checks it. A sandbox-MCP token does not work on the admin MCP, nor the other way round: the tokens have different prefixes, tables and listeners.
 - Losing a token is solved by `wsm admin-token revoke`. The audit log shows what it did.
 - The tools list is fixed and tested (`TestToolSet`). Adding a tool needs a change to that test and to this ADR.

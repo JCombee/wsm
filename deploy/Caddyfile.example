@@ -11,6 +11,9 @@
 #   board proxy listens on 127.0.0.1:8082 (--board-domain example-board.net)
 #   and the webhook proxy on 127.0.0.1:8083 (--hook-domain
 #   example-hooks.net). Each is its own registrable domain (ADR 0028).
+# - mcp.example.com (optional) points to this server; the admin MCP listens
+#   on 127.0.0.1:8084 (--admin-mcp-host mcp.example.com). It is for the owner's
+#   other systems and needs an admin token (docs/guide/admin-mcp.md).
 #
 # A wildcard certificate needs the DNS-01 challenge, which needs a Caddy
 # build with your DNS provider's module. On a private network, "tls internal"
@@ -19,6 +22,11 @@
 dash.example.com {
 	reverse_proxy 127.0.0.1:8080
 }
+
+# Optional: the admin MCP. Caddy keeps the Host header, which wsm checks.
+# mcp.example.com {
+# 	reverse_proxy 127.0.0.1:8084
+# }
 
 *.example-preview.net {
 	tls {

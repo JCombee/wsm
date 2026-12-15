@@ -159,7 +159,9 @@ wsm shell shop/login-fix
 
 Details: [first project](docs/guide/first-project.md),
 [workspace images](docs/guide/images.md) and
-[agents and MCP](docs/guide/agents.md).
+[agents and MCP](docs/guide/agents.md). To let another system (Claude Code,
+Codex, Cursor) create and start projects and sandboxes for you, see the
+[admin MCP](docs/guide/admin-mcp.md).
 
 ## 5. Paperclip on top
 

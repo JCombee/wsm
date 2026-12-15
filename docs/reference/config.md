@@ -23,6 +23,8 @@ WSM_SERVE_FLAGS=--dashboard-host dash.example.com --preview-domain example-previ
 | `--board-addr` | `127.0.0.1:8082` | Loopback address of the board proxy. |
 | `--hook-domain` | none | Control-room webhooks arrive at `<project>.<domain>`. Its own registrable domain. |
 | `--hook-addr` | `127.0.0.1:8083` | Loopback address of the webhook proxy. |
+| `--admin-mcp-host` | none | Host name of the [admin MCP](../guide/admin-mcp), for example `mcp.example.com`. Without it there is no admin MCP. It does not need `--dashboard-host`, and it may not overlap with the other names. |
+| `--admin-mcp-addr` | `127.0.0.1:8084` | Loopback address of the admin MCP. |
 
 `--preview-domain`, `--board-domain` and `--hook-domain` need
 `--dashboard-host`, because access goes through the dashboard login. The

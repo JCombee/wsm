@@ -10,9 +10,12 @@ works from the CLI only.
 | Previews of sandbox apps | `<sandbox>--<project>.example-preview.net` | `--preview-domain` | `127.0.0.1:8081` |
 | Paperclip boards, behind the passkey login | `<project>.example-board.net` | `--board-domain` | `127.0.0.1:8082` |
 | Paperclip webhooks, public | `<project>.example-hooks.net` | `--hook-domain` | `127.0.0.1:8083` |
+| Admin MCP, for you only (optional) | `mcp.example.com` | `--admin-mcp-host` | `127.0.0.1:8084` |
 
 The previews need the dashboard; the boards and webhooks need the dashboard
-and a [control room](./paperclip).
+and a [control room](./paperclip). The admin MCP needs neither, only its own
+name and a token ([admin MCP](./admin-mcp)). It serves no cookies and no
+pages, so it does not need its own registrable domain.
 
 ## Why four registrable domains
 

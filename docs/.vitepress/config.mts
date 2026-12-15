@@ -44,6 +44,7 @@ export default defineConfig({
             { text: 'Paperclip', link: '/guide/paperclip' },
             { text: 'Dashboard and previews', link: '/dashboard' },
             { text: 'Agents and MCP', link: '/guide/agents' },
+            { text: 'Admin MCP', link: '/guide/admin-mcp' },
             { text: 'Services', link: '/guide/services' },
             { text: 'Workspace images', link: '/guide/images' },
             { text: 'Troubleshooting', link: '/guide/troubleshooting' },
