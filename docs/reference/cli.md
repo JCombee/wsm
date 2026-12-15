@@ -13,6 +13,7 @@ This is what `wsm` prints without arguments; a test keeps it equal to the
 code.
 
 ```
+wsm admin-token create --name NAME [--expires DURATION] | list | revoke NAME
 wsm audit verify [--db PATH]
 wsm auth enroll
 wsm controlroom create|show|delete|start|stop|board PROJECT | list | build | provision PROJECT [--wait DURATION] | env-deny PROJECT (NAME... | --none) | egress PROJECT [--dns] (CIDR:PORT... | --none) | images PROJECT IMAGE_ID S3_IMAGE_ID
@@ -208,6 +209,26 @@ wsm auth enroll
 
 Prints a one-time link (valid for 15 minutes) to register a dashboard
 passkey. See [dashboard and previews](../dashboard).
+
+## admin-token
+
+```sh
+wsm admin-token create --name NAME [--expires DURATION]
+wsm admin-token list
+wsm admin-token revoke NAME
+```
+
+Manages the bearer tokens of the [admin MCP](../guide/admin-mcp). They are
+made and revoked with the CLI only: the dashboard refuses these routes.
+
+- `create` prints the token on stdout, once. wsm stores only its hash, so a
+  lost token cannot be shown again: revoke it and make a new one. `--name`
+  is 1 to 40 lowercase letters, digits or dashes; `--expires` is a duration
+  such as `720h` (default: no expiry).
+- `list` shows each token's name, state (`active`, `revoked` or `expired`),
+  creation time, expiry and last use. It never shows a value.
+- `revoke` stops a token at once. The name stays taken, so the audit log's
+  `admin-mcp:NAME` keeps its meaning.
 
 ## audit
 

@@ -214,6 +214,16 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{project}/sandboxes/{sandbox}/services/{block}", s.revokeService)
 	mux.HandleFunc("GET /v1/audit", s.listAudit)
 	mux.HandleFunc("POST /v1/auth/enroll", s.enroll)
+	// Admin tokens are CLI only; the dashboard gets 403 (ADR 0033).
+	mux.HandleFunc("POST /v1/admin-tokens", func(w http.ResponseWriter, r *http.Request) {
+		s.createAdminToken(w, r, origin)
+	})
+	mux.HandleFunc("GET /v1/admin-tokens", func(w http.ResponseWriter, r *http.Request) {
+		s.listAdminTokens(w, r, origin)
+	})
+	mux.HandleFunc("DELETE /v1/admin-tokens/{name}", func(w http.ResponseWriter, r *http.Request) {
+		s.revokeAdminToken(w, r, origin)
+	})
 	return mux
 }
 

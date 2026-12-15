@@ -37,6 +37,7 @@ func commands() map[string]command {
 			fmt.Fprintf(e.stdout, "wsm %s\n", version)
 			return nil
 		}},
+		"admin-token": {"admin-token create --name NAME [--expires DURATION] | list | revoke NAME", runAdminToken},
 		"audit":       {"audit verify [--db PATH]", runAudit},
 		"doctor":      {"doctor [--project SLUG] [--json]", runDoctor},
 		"auth":        {"auth enroll", runAuth},
