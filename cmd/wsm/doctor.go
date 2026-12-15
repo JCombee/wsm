@@ -45,7 +45,7 @@ func doctorServeFlags(args []string) (doctor.ServeConfig, error) {
 		return doctor.ServeConfig{}, err
 	}
 	out := doctor.ServeConfig{DashboardHost: c.dashHost, PreviewDomain: c.previewDomain,
-		BoardDomain: c.boardDomain, HookDomain: c.hookDomain}
+		BoardDomain: c.boardDomain, HookDomain: c.hookDomain, AdminMCPHost: c.adminHost}
 	for _, l := range c.listeners() {
 		out.Listeners = append(out.Listeners, doctor.Listener{Name: l.name, Domain: l.domain, Addr: l.addr})
 	}

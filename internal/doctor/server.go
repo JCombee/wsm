@@ -152,11 +152,17 @@ func checkRegistrable(cfg ServeConfig) []Result {
 // checkDomains: the dashboard host and a name under each wildcard domain
 // resolve to this host. NAT and hairpin setups differ, so only WARN.
 func (r *runner) checkDomains(ctx context.Context) []Result {
-	if r.serve == nil || r.serve.DashboardHost == "" {
+	if r.serve == nil || (r.serve.DashboardHost == "" && r.serve.AdminMCPHost == "") {
 		return one(skip("domains", "no dashboard configured"))
 	}
 	addrs, _ := r.sys.HostAddrs()
-	names := []string{r.serve.DashboardHost}
+	var names []string
+	if r.serve.DashboardHost != "" {
+		names = append(names, r.serve.DashboardHost)
+	}
+	if r.serve.AdminMCPHost != "" {
+		names = append(names, r.serve.AdminMCPHost)
+	}
 	for _, d := range []string{r.serve.PreviewDomain, r.serve.BoardDomain, r.serve.HookDomain} {
 		if d != "" {
 			names = append(names, "doctor-check."+d)
@@ -190,7 +196,7 @@ func (r *runner) checkDomains(ctx context.Context) []Result {
 // checkProxy: something serves HTTPS on port 443, and wsm's loopback
 // listeners answer for the flags that are on.
 func (r *runner) checkProxy(ctx context.Context) []Result {
-	if r.serve == nil || r.serve.DashboardHost == "" {
+	if r.serve == nil || len(r.serve.Listeners) == 0 {
 		return one(skip("proxy", "no dashboard configured"))
 	}
 	var out []Result
@@ -278,6 +284,31 @@ func (r *runner) checkPasskey(ctx context.Context) []Result {
 			"no passkey is enrolled: nobody can log in to the dashboard or a board"))
 	}
 	return one(ok("passkey", "%d passkeys enrolled", st.Passkeys))
+}
+
+// checkAdminMCP: when the admin MCP is on, the running wsm serves it and an
+// admin token exists. It sees only a count, never a token (ADR 0033).
+func (r *runner) checkAdminMCP(ctx context.Context) []Result {
+	if r.serve == nil || r.serve.AdminMCPHost == "" {
+		return one(skip("admin-mcp", "the admin MCP is off (no --admin-mcp-host)"))
+	}
+	if r.api == nil {
+		return one(skip("admin-mcp", "%s", firstNonEmpty(r.apiSkip, "no API")))
+	}
+	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
+	defer cancel()
+	st, err := r.api.Status(ctx)
+	if err != nil {
+		return one(fail("admin-mcp", "see journalctl -u wsm", "status: %v", err))
+	}
+	switch {
+	case st.AdminMCPHost == "":
+		return one(warn("admin-mcp", "sudo systemctl restart wsm", "the running wsm does not serve the admin MCP on %s yet", r.serve.AdminMCPHost))
+	case st.AdminTokens == 0:
+		return one(warn("admin-mcp", "wsm admin-token create --name NAME, then see "+troubleshooter,
+			"the admin MCP on https://%s/mcp has no active token: nobody can use it", st.AdminMCPHost))
+	}
+	return one(ok("admin-mcp", "the admin MCP on https://%s/mcp has %d active tokens", st.AdminMCPHost, st.AdminTokens))
 }
 
 // checkControlRoomImages: every control room has approved images.

@@ -152,6 +152,16 @@ the running wsm is not the binary you ran: run `install.sh` again.
 
 With a dashboard, at least one passkey must be enrolled: `wsm auth enroll`.
 
+### admin-mcp
+
+Only when `--admin-mcp-host` is set. The running wsm must serve the admin
+MCP, and at least one admin token must be active: `wsm admin-token create
+--name NAME`. Doctor sees only the number of active tokens, never a token.
+A `WARN` that the running wsm does not serve it yet means wsm was not
+restarted after you changed `wsm.env`. The listener and the DNS name are
+checked under `listener admin MCP` and `dns`. See the
+[admin MCP guide](./admin-mcp).
+
 ### controlroom-images
 
 Every control room needs approved images: `wsm controlroom build`, then

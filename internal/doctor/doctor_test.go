@@ -142,7 +142,7 @@ func healthy() *fakeSys {
 			"/etc/group":  "root:x:0:\nwsm:x:998:\nwsm-admin:x:995:owner\nwsm-proc:x:990:\nowner:x:1000:\n",
 			"/etc/subuid": subids,
 			"/etc/subgid": subids,
-			EnvFile:       "# comment\nWSM_SERVE_FLAGS=\"--dashboard-host dash.example.com --preview-domain example-preview.net --board-domain example-board.net --hook-domain example-hooks.net\"\n",
+			EnvFile:       "# comment\nWSM_SERVE_FLAGS=\"--dashboard-host dash.example.com --preview-domain example-preview.net --board-domain example-board.net --hook-domain example-hooks.net --admin-mcp-host mcp.example.com\"\n",
 		},
 		stats: map[string]FileInfo{
 			"/usr/local/bin/wsm":            {Mode: 0o755},
@@ -174,10 +174,11 @@ func healthy() *fakeSys {
 			"doctor-check.example-preview.net": {"203.0.113.5"},
 			"doctor-check.example-board.net":   {"203.0.113.5"},
 			"doctor-check.example-hooks.net":   {"203.0.113.5"},
+			"mcp.example.com":                  {"203.0.113.5"},
 		},
 		addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("203.0.113.5")},
 		listen: map[string]bool{"127.0.0.1:443": true, "127.0.0.1:8080": true, "127.0.0.1:8081": true,
-			"127.0.0.1:8082": true, "127.0.0.1:8083": true},
+			"127.0.0.1:8082": true, "127.0.0.1:8083": true, "127.0.0.1:8084": true},
 	}
 }
 
@@ -196,7 +197,8 @@ func healthyAPI() *fakeAPI {
 	cr := api.ControlRoom{Project: "app", LinuxUser: "wsm-cr-60000", Image: "sha256:a", S3Image: "sha256:b",
 		PodEnabled: true, Open: true, BoardURL: "https://app.example-board.net", HookURL: "https://app.example-hooks.net"}
 	return &fakeAPI{
-		status: api.Status{Version: "v1", Passkeys: 1, HostInfo: api.HostInfo{DashboardHost: "dash.example.com"}},
+		status: api.Status{Version: "v1", Passkeys: 1, AdminTokens: 1,
+			HostInfo: api.HostInfo{DashboardHost: "dash.example.com", AdminMCPHost: "mcp.example.com"}},
 		projects: []api.Project{{Slug: "app", LinuxUser: "wsm-p-50000", RepoURL: "git@example.com:o/app.git", BaseBranch: "main",
 			MaxSandboxes: 5}},
 		pstatus: api.ProjectStatus{Image: "localhost/app:1", ImagePresent: true, Sandboxes: 1, MaxSandboxes: 5, Repo: true, DeployKey: true},
@@ -239,6 +241,9 @@ func fakeServeFlags(args []string) (ServeConfig, error) {
 		case "--board-domain":
 			c.BoardDomain = args[i+1]
 			c.Listeners = append(c.Listeners, Listener{"board", args[i+1], "127.0.0.1:8082"})
+		case "--admin-mcp-host":
+			c.AdminMCPHost = args[i+1]
+			c.Listeners = append(c.Listeners, Listener{"admin MCP", args[i+1], "127.0.0.1:8084"})
 		case "--hook-domain":
 			c.HookDomain = args[i+1]
 			c.Listeners = append(c.Listeners, Listener{"webhook", args[i+1], "127.0.0.1:8083"})
@@ -390,6 +395,18 @@ func TestChecks(t *testing.T) {
 		{name: "no api client", noAPI: true, id: "passkey", want: Skip},
 		{name: "no passkey", api: func(a *fakeAPI) { a.status.Passkeys = 0 }, id: "passkey", want: Warn, fixHas: "wsm auth enroll"},
 		{name: "server without dashboard", api: func(a *fakeAPI) { a.status.DashboardHost = "" }, id: "passkey", want: Skip},
+		{name: "admin mcp ok", id: "admin-mcp", want: OK, findHas: "1 active tokens"},
+		{name: "admin mcp without token", api: func(a *fakeAPI) { a.status.AdminTokens = 0 }, id: "admin-mcp", want: Warn, fixHas: "wsm admin-token create --name"},
+		{name: "admin mcp not served yet", api: func(a *fakeAPI) { a.status.AdminMCPHost = "" }, id: "admin-mcp", want: Warn, fixHas: "systemctl restart wsm"},
+		{name: "admin mcp api down", api: func(a *fakeAPI) { a.err = errors.New("timeout") }, id: "admin-mcp", want: Skip, findHas: "did not answer"},
+		{name: "admin mcp off", sys: func(f *fakeSys) {
+			f.files[EnvFile] = "WSM_SERVE_FLAGS='--dashboard-host dash.example.com'\n"
+		}, id: "admin-mcp", want: Skip, findHas: "off"},
+		{name: "admin mcp listener down", sys: func(f *fakeSys) { delete(f.listen, "127.0.0.1:8084") }, id: "listener admin MCP", want: Fail},
+		{name: "admin mcp host not resolving", sys: func(f *fakeSys) { delete(f.dns, "mcp.example.com") }, id: "dns mcp.example.com", want: Warn, fixHas: "Caddyfile"},
+		{name: "admin mcp only, no dashboard", sys: func(f *fakeSys) {
+			f.files[EnvFile] = "WSM_SERVE_FLAGS='--admin-mcp-host mcp.example.com'\n"
+		}, id: "listener admin MCP", want: OK},
 		{name: "no control rooms", api: func(a *fakeAPI) { a.crs = nil }, id: "controlroom-images", want: Skip},
 		{name: "unapproved images", api: func(a *fakeAPI) { a.crs[0].S3Image = "" }, id: "controlroom-images", want: Warn, fixHas: "wsm controlroom build"},
 		{name: "missing project", api: func(a *fakeAPI) { a.projects = nil }, id: "project", want: Fail, fixHas: "wsm project create"},

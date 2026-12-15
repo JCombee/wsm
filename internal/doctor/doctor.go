@@ -95,7 +95,9 @@ type Listener struct {
 // ServeConfig is what doctor needs of the serve flags.
 type ServeConfig struct {
 	DashboardHost, PreviewDomain, BoardDomain, HookDomain string
-	Listeners                                             []Listener
+	// AdminMCPHost is the admin MCP's host; empty when it is off.
+	AdminMCPHost string
+	Listeners    []Listener
 }
 
 // Config is one doctor run.
@@ -134,7 +136,7 @@ func Run(ctx context.Context, cfg Config) []Result {
 		r.checkOS, r.checkCgroups, r.checkPackages, r.checkUserns, r.checkHidepid,
 		r.checkAccounts, r.checkFiles, r.checkEnv, r.checkFrontend, r.checkSystemd, r.checkNftables,
 		r.checkSubIDs, r.checkDisk, r.checkDNS, r.checkDomains, r.checkProxy,
-		r.checkAPI, r.checkPasskey, r.checkControlRoomImages,
+		r.checkAPI, r.checkPasskey, r.checkAdminMCP, r.checkControlRoomImages,
 	} {
 		r.results = append(r.results, check(ctx)...)
 	}

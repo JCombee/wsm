@@ -10,7 +10,7 @@ func TestStatusRoutes(t *testing.T) {
 	ctx := context.Background()
 	c, _, _ := newTestAPIWith(t, func(s *Server) {
 		s.Version = "v1.2.3"
-		s.Host = HostInfo{DashboardHost: "dash.example.com", BoardDomain: "board.example.org"}
+		s.Host = HostInfo{DashboardHost: "dash.example.com", BoardDomain: "board.example.org", AdminMCPHost: "mcp.example.com"}
 	})
 	st, err := c.Status(ctx)
 	if err != nil {
@@ -19,6 +19,22 @@ func TestStatusRoutes(t *testing.T) {
 	if st.Version != "v1.2.3" || st.DashboardHost != "dash.example.com" || st.BoardDomain != "board.example.org" ||
 		st.PreviewDomain != "" || st.Passkeys != 0 {
 		t.Errorf("Status = %+v", st)
+	}
+	// Status counts the active admin tokens and shows no more than that.
+	if st.AdminMCPHost != "mcp.example.com" || st.AdminTokens != 0 {
+		t.Errorf("admin MCP in Status = %q, %d", st.AdminMCPHost, st.AdminTokens)
+	}
+	if _, err := c.CreateAdminToken(ctx, CreateAdminTokenRequest{Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateAdminToken(ctx, CreateAdminTokenRequest{Name: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RevokeAdminToken(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = c.Status(ctx); err != nil || st.AdminTokens != 1 {
+		t.Errorf("AdminTokens = %d, %v; want 1", st.AdminTokens, err)
 	}
 
 	if _, err := c.CreateProject(ctx, CreateProjectRequest{Slug: "app", Image: "localhost/wsm-test:latest"}); err != nil {

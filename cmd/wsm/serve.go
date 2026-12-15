@@ -282,6 +282,7 @@ func runServe(e env) error {
 		apiServer.Host = api.HostInfo{DashboardHost: cfg.dashHost, PreviewDomain: cfg.previewDomain,
 			BoardDomain: cfg.boardDomain, HookDomain: cfg.hookDomain}
 	}
+	apiServer.Host.AdminMCPHost = cfg.adminHost
 	var authSvc *auth.Service
 	if cfg.dashHost != "" {
 		authSvc, err = auth.New(store, auth.Config{DashboardHost: cfg.dashHost, PreviewDomain: cfg.previewDomain,

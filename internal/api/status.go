@@ -13,6 +13,8 @@ type HostInfo struct {
 	PreviewDomain string `json:"preview_domain,omitempty"`
 	BoardDomain   string `json:"board_domain,omitempty"`
 	HookDomain    string `json:"hook_domain,omitempty"`
+	// AdminMCPHost is the host of the admin MCP (ADR 0033).
+	AdminMCPHost string `json:"admin_mcp_host,omitempty"`
 }
 
 // Status answers GET /v1/status: what wsm doctor needs to know about the
@@ -22,6 +24,9 @@ type Status struct {
 	HostInfo
 	// Passkeys counts the enrolled passkeys of all users.
 	Passkeys int `json:"passkeys"`
+	// AdminTokens counts the admin MCP tokens that work now. It is a
+	// count only: the tokens and their names stay with the CLI.
+	AdminTokens int `json:"admin_tokens"`
 }
 
 // ProjectStatus answers GET /v1/projects/{project}/status (ADR 0032).
@@ -44,7 +49,12 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, Status{Version: s.Version, HostInfo: s.Host, Passkeys: n})
+	tokens, err := s.Manager.Store.ActiveAdminTokens(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, Status{Version: s.Version, HostInfo: s.Host, Passkeys: n, AdminTokens: tokens})
 }
 
 func (s *Server) projectStatus(w http.ResponseWriter, r *http.Request) {
