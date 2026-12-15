@@ -435,11 +435,17 @@ func TestManagerAPINotReachable(t *testing.T) {
 		listeners = append(listeners, f[3])
 	}
 	sort.Strings(listeners)
-	if want := []string{"10.255.0.1:7443", dashAddr, previewAddr, boardAddr, hookAddr}; !slices.Equal(listeners, want) {
+	// The admin MCP listener (ADR 0033) is there only when wsm runs with
+	// --admin-mcp-host; adminmcp_test.go checks its isolation.
+	loopback := []string{dashAddr, previewAddr, boardAddr, hookAddr}
+	if slices.Contains(listeners, adminAddr) {
+		loopback = append(loopback, adminAddr)
+	}
+	if want := append([]string{"10.255.0.1:7443"}, loopback...); !slices.Equal(listeners, want) {
 		t.Errorf("wsm TCP listeners = %v, want %v", listeners, want)
 	}
 	// Project users and sandboxes reach neither loopback listener.
-	for _, addr := range []string{dashAddr, previewAddr, boardAddr, hookAddr} {
+	for _, addr := range loopback {
 		for _, p := range []project{s.a, s.b} {
 			blockedBy(t, "loopback_blocked", p.user+" to "+addr, func() (bool, string) {
 				return probeAs(ctx, p.user, "tcp:"+addr)
