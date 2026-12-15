@@ -71,15 +71,44 @@ the dashboard refuses these routes.
 | `controlrooms_list`, `controlroom_status` | The control rooms, and one control room with the state of its board. |
 | `sandboxes_list` | The sandboxes of a project, or of all. |
 | `project_create` | A project from a registry image or from the content of a Containerfile, with an optional repository, base branch and app port. |
-| `project_image` | Build or pull the project's image now (takes minutes). |
+| `project_image` | Build or pull the project's image (takes minutes; a background job). |
 | `project_key` | The project's public deploy key. |
-| `controlroom_create`, `controlroom_build`, `controlroom_images` | Create a control room, build the images (takes minutes), and approve the image IDs for a project. |
-| `controlroom_start`, `controlroom_stop`, `controlroom_provision` | Start and stop the pod, and seed the stack's company in Paperclip. |
-| `sandbox_create`, `sandbox_start`, `sandbox_stop` | Create, start and stop a sandbox. |
+| `controlroom_create`, `controlroom_build`, `controlroom_images` | Create a control room, build the images (takes minutes; a background job), and approve the image IDs for a project. |
+| `controlroom_start`, `controlroom_stop`, `controlroom_provision` | Start and stop the pod, and seed the stack's company in Paperclip (a background job). |
+| `sandbox_create`, `sandbox_start`, `sandbox_stop` | Create, start and stop a sandbox (`sandbox_start` is a background job). |
+| `job_status`, `jobs_list` | Follow a background job, and list the recent ones. |
 
 Every tool runs the same code as the CLI, with the same validation and the
 same limits, and a sandbox it creates has origin `cli`. The argument names are in
 [MCP tools](../reference/mcp#admin-mcp).
+
+## Long tools and jobs
+
+`controlroom_build`, `project_image`, `controlroom_provision` and
+`sandbox_start` can take minutes, longer than many MCP clients wait. They
+check their arguments at once and then answer with a job:
+
+```json
+{"job": "job_k3m9x2q7w1ab", "state": "running", "tool": "controlroom_build", "next": "..."}
+```
+
+The work goes on in wsm, also when the client gives up. To follow a build:
+
+1. Call `controlroom_build`. Note the `job` ID. A second call while the build
+   runs returns the same job (`"already_running": true`) and starts nothing.
+2. Call `job_status` with `job` and `wait_seconds` (0 to 50). It returns when
+   the job is done or the time is up, so call it again while `state` is
+   `running`.
+3. When `state` is `succeeded`, `result` holds what the tool would have
+   returned: for a build, `image` and `s3_image`. Give them to
+   `controlroom_images`. When it is `failed`, `error` says why.
+
+`jobs_list` shows the recent jobs (default 20, at most 100) without their
+results. A job is stored in wsm's database, so a result stays after a client
+time-out. A job that was still running when wsm stopped becomes
+`interrupted`: start the tool again. Finished jobs are deleted after 7 days.
+A job runs at most 30 minutes. Every admin token sees every job, and there is
+no tool to cancel one.
 
 ## What it cannot do
 
@@ -104,3 +133,4 @@ Do those in the dashboard (with a passkey) or with the CLI.
   response, as `admin-mcp:<token name>`, or `admin-mcp:-` without a valid
   token. Tokens never reach the log.
 - A call takes effect at once. There is no approval step.
+- The start of a job is the audit event of the request (detail `job <id>`); its end is an event of its own, with the same actor.

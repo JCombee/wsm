@@ -76,22 +76,42 @@ unknown or missing argument is denied with `denied: ...`.
 | `controlroom_status` | **`project`** | `controlroom` and `board`. |
 | `sandboxes_list` | `project` (omit for all) | `sandboxes`. |
 | `project_create` | **`slug`**, `name`, `image`, `containerfile`, `repo`, `branch`, `app_port` | The project. Give exactly one of `image` and `containerfile`; `branch` needs `repo`. |
-| `project_image` | **`project`** | The image reference and ID. |
+| `project_image` | **`project`** | A job (see below); its result is the image reference and ID. |
 | `project_key` | **`project`** | The public deploy key. |
 | `controlroom_create` | **`project`** | The control room. |
-| `controlroom_build` | none | The IDs of the built images. Approves nothing. |
+| `controlroom_build` | none | A job; its result is the IDs of the built images (`image`, `s3_image`). Approves nothing. |
 | `controlroom_images` | **`project`**, **`image`**, **`s3_image`** | The control room with its approved image IDs. |
 | `controlroom_start` | **`project`** | Starts the pod in the background. |
 | `controlroom_stop` | **`project`** | Stops the pod. |
-| `controlroom_provision` | **`project`**, `wait_seconds` (0 to 1800) | The company ID. |
+| `controlroom_provision` | **`project`**, `wait_seconds` (0 to 1800) | A job; its result is the company ID. |
 | `sandbox_create` | **`project`**, **`sandbox`** | The sandbox. |
-| `sandbox_start`, `sandbox_stop` | **`project`**, **`sandbox`** | Confirms the new state. |
+| `sandbox_start` | **`project`**, **`sandbox`** | A job; its result confirms the new state. |
+| `sandbox_stop` | **`project`**, **`sandbox`** | Confirms the new state. |
+| `job_status` | **`job`**, `wait_seconds` (0 to 50) | The job: `job`, `tool`, `state`, `created_at`, `finished_at`, `result` or `error`. With `wait_seconds` it waits until the job is done. |
+| `jobs_list` | `limit` (1 to 100, default 20) | `jobs`, newest first, as `job_status` shows them but without `result`. |
 
 A tool that fails returns `error: ...` with the manager's message.
+
+### Jobs
+
+`project_image`, `controlroom_build`, `controlroom_provision` and
+`sandbox_start` run as background jobs ([ADR 0033](../adr/0033-admin-mcp),
+point 9). They validate their arguments first (an invalid call is `denied:`
+and makes no job) and answer at once:
+
+```json
+{"job": "job_k3m9x2q7w1ab", "state": "running", "tool": "controlroom_build", "already_running": true, "next": "..."}
+```
+
+`already_running` appears when a job of the same tool with the same
+arguments was running: that job is returned and nothing new starts. A job
+is `running`, `succeeded`, `failed` (`error` is set) or `interrupted` (wsm
+stopped while it ran). It runs at most 30 minutes and is kept 7 days after it
+ends. An unknown job ID or a `wait_seconds` above 50 is denied.
 
 ## Audit
 
 Every request to the MCP server, including denied and malformed ones,
 becomes one audit event before the response is sent. The admin MCP does the
-same, with the actor `admin-mcp:<token name>`. Background:
+same, with the actor `admin-mcp:<token name>`. The end of a job is one more event, with that actor, the tool's name and the detail `job <id>: succeeded: ...` or `job <id>: failed: ...`. Background:
 [ADR 0011](../adr/0011-mcp-server) and [ADR 0012](../adr/0012-mcp-in-the-manager).
