@@ -41,7 +41,6 @@ var (
 // handler chain fills in what it learns.
 type record struct {
 	httpMethod string
-	host       string
 	path       string
 	protocol   string
 	authScheme string
