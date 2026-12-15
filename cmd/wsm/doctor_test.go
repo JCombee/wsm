@@ -22,6 +22,17 @@ func TestDoctorServeFlags(t *testing.T) {
 		{args: "--dashboard-host dash.example.com --board-domain example.com", err: "overlap"},
 		{args: "--dashboard-host Dash.Example.com", err: "lowercase"},
 		{args: "--dashboard-host dash.example.com --dashboard-addr 0.0.0.0:8080", err: "loopback"},
+		{args: "--admin-mcp-host mcp.example.com", listeners: []string{"admin MCP 127.0.0.1:8084"}},
+		{args: "--dashboard-host dash.example.com --admin-mcp-host mcp.example.com --admin-mcp-addr 127.0.0.1:9084",
+			listeners: []string{"dashboard 127.0.0.1:8080", "admin MCP 127.0.0.1:9084"}},
+		{args: "--dashboard-host dash.example.com --admin-mcp-host dash.example.com", err: "overlap"},
+		{args: "--dashboard-host dash.example.com --admin-mcp-host mcp.dash.example.com", err: "overlap"},
+		{args: "--dashboard-host dash.example.com --board-domain b.example.org --admin-mcp-host b.example.org", err: "overlap"},
+		{args: "--dashboard-host dash.example.com --admin-mcp-host mcp.example.com --admin-mcp-addr 0.0.0.0:8084", err: "loopback"},
+		{args: "--admin-mcp-host mcp.example.com --admin-mcp-addr 192.0.2.1:8084", err: "loopback"},
+		{args: "--admin-mcp-host MCP.example.com", err: "lowercase"},
+		{args: "--dashboard-host dash.example.com --admin-mcp-host Mcp.example.com", err: "lowercase"},
+		{args: "--admin-mcp-addr 0.0.0.0:8084"}, // without a host the admin MCP is off, and so is its listener
 		{args: "--nope", err: "not defined"},
 		{args: "extra", err: "unexpected"},
 	}

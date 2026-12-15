@@ -21,7 +21,7 @@ wsm doctor [--project SLUG] [--json]
 wsm project create --slug SLUG (--image REF | --containerfile PATH) [--repo SSH-URL [--branch BASE]] [--name NAME] [--cpus N] [--memory SIZE] [--pids N] [--app-port PORT] | image SLUG | key SLUG | list | delete SLUG | block list SLUG | block set SLUG BLOCK --tag TAG [--tag TAG]... [--profile NAME] | block remove SLUG BLOCK | set SLUG --max-sandboxes N | custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN... | --default-sensitive]]
 wsm push list PROJECT | diff|approve PROJECT ID | changes PROJECT ID --comment TEXT
 wsm sandbox create|start|stop|delete PROJECT/SANDBOX | list [PROJECT]
-wsm serve [--db PATH] [--socket PATH] [--helper-socket PATH] [--dashboard-host HOST --dashboard-addr ADDR] [--preview-domain DOMAIN --preview-addr ADDR] [--board-domain DOMAIN --board-addr ADDR] [--hook-domain DOMAIN --hook-addr ADDR]
+wsm serve [--db PATH] [--socket PATH] [--helper-socket PATH] [--dashboard-host HOST --dashboard-addr ADDR] [--preview-domain DOMAIN --preview-addr ADDR] [--board-domain DOMAIN --board-addr ADDR] [--hook-domain DOMAIN --hook-addr ADDR] [--admin-mcp-host HOST --admin-mcp-addr ADDR]
 wsm service list
 wsm shell PROJECT/SANDBOX
 wsm version
@@ -250,6 +250,7 @@ wsm serve [--db PATH] [--socket PATH] [--helper-socket PATH]
           [--preview-domain DOMAIN --preview-addr ADDR]
           [--board-domain DOMAIN --board-addr ADDR]
           [--hook-domain DOMAIN --hook-addr ADDR]
+          [--admin-mcp-host HOST --admin-mcp-addr ADDR]
 ```
 
 Runs the manager. systemd starts it through `wsm.service`; set the flags in
@@ -263,7 +264,7 @@ Runs the manager. systemd starts it through `wsm.service`; set the flags in
 | `--secret-key` | `/var/lib/wsm/secret.key` | Key that seals the deploy keys; created on the first start. |
 | `--helper-dir` | `/usr/local/lib/wsm/bin` | Host directory with `wsm-fs`, mounted read-only into sandboxes. Without `wsm-fs` there, sandboxes get no file access from the dashboard. |
 
-The dashboard, preview, board and webhook flags are in
+The dashboard, preview, board, webhook and admin MCP flags are in
 [configuration](./config).
 
 ## version

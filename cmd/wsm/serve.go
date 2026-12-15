@@ -43,6 +43,7 @@ type serveConfig struct {
 	previewDomain, previewAddr                   string
 	boardDomain, boardAddr                       string
 	hookDomain, hookAddr                         string
+	adminHost, adminAddr                         string
 }
 
 // parseServeFlags parses and checks the flags of "wsm serve". wsm doctor
@@ -63,6 +64,8 @@ func parseServeFlags(args []string) (serveConfig, error) {
 	fs.StringVar(&c.boardAddr, "board-addr", "127.0.0.1:8082", "loopback address the board proxy listens on, behind a TLS proxy")
 	fs.StringVar(&c.hookDomain, "hook-domain", "", "domain of control-room webhooks, e.g. hooks.example.org; empty: no webhooks")
 	fs.StringVar(&c.hookAddr, "hook-addr", "127.0.0.1:8083", "loopback address the webhook proxy listens on, behind a TLS proxy")
+	fs.StringVar(&c.adminHost, "admin-mcp-host", "", "host name of the admin MCP, e.g. mcp.example.com; empty: no admin MCP")
+	fs.StringVar(&c.adminAddr, "admin-mcp-addr", "127.0.0.1:8084", "loopback address the admin MCP listens on, behind a TLS proxy")
 	fs.StringVar(&c.helperDir, "helper-dir", sandbox.DefaultHelperDir, "host directory with wsm-fs, mounted read-only into sandboxes")
 	if err := fs.Parse(args); err != nil {
 		return c, usageError{err.Error()}
@@ -77,10 +80,19 @@ func parseServeFlags(args []string) (serveConfig, error) {
 		return c, usageError{"--board-domain and --hook-domain need --dashboard-host"}
 	}
 	if c.dashHost == "" {
+		// The admin MCP does not need the dashboard.
+		if c.adminHost != "" {
+			if !auth.ValidHost(c.adminHost) {
+				return c, usageError{fmt.Sprintf("admin MCP host %q: use a lowercase DNS name", c.adminHost)}
+			}
+			if err := checkLoopback("admin MCP", c.adminAddr); err != nil {
+				return c, err
+			}
+		}
 		return c, nil
 	}
 	if err := (auth.Config{DashboardHost: c.dashHost, PreviewDomain: c.previewDomain,
-		BoardDomain: c.boardDomain, HookDomain: c.hookDomain}).Validate(); err != nil {
+		BoardDomain: c.boardDomain, HookDomain: c.hookDomain, AdminMCPHost: c.adminHost}).Validate(); err != nil {
 		return c, usageError{err.Error()}
 	}
 	for _, l := range c.listeners() {
@@ -96,12 +108,16 @@ type listener struct{ name, domain, addr string }
 
 // listeners returns the loopback listeners this configuration turns on.
 func (c serveConfig) listeners() []listener {
-	if c.dashHost == "" {
-		return nil
+	var out []listener
+	if c.dashHost != "" {
+		out = append(out, listener{"dashboard", c.dashHost, c.dashAddr})
 	}
-	out := []listener{{"dashboard", c.dashHost, c.dashAddr}}
 	for _, l := range []listener{{"preview", c.previewDomain, c.previewAddr},
-		{"board", c.boardDomain, c.boardAddr}, {"webhook", c.hookDomain, c.hookAddr}} {
+		{"board", c.boardDomain, c.boardAddr}, {"webhook", c.hookDomain, c.hookAddr},
+		{"admin MCP", c.adminHost, c.adminAddr}} {
+		if c.dashHost == "" && l.name != "admin MCP" {
+			continue
+		}
 		if l.domain != "" {
 			out = append(out, l)
 		}

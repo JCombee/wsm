@@ -66,6 +66,9 @@ type Config struct {
 	// HookDomain is the domain of each project's webhook host
 	// (<project>.<HookDomain>, ADR 0028); empty disables webhooks.
 	HookDomain string
+	// AdminMCPHost is the host of the admin MCP (ADR 0033); empty
+	// disables it. It must not overlap with the other hosts.
+	AdminMCPHost string
 }
 
 // ValidHost reports whether h is a plausible DNS host name: lowercase
@@ -103,7 +106,7 @@ func (c Config) Validate() error {
 func (c Config) checkDomains() error {
 	type named struct{ name, host string }
 	all := []named{{"dashboard host", c.DashboardHost}}
-	for _, d := range []named{{"preview domain", c.PreviewDomain}, {"board domain", c.BoardDomain}, {"hook domain", c.HookDomain}} {
+	for _, d := range []named{{"preview domain", c.PreviewDomain}, {"board domain", c.BoardDomain}, {"hook domain", c.HookDomain}, {"admin MCP host", c.AdminMCPHost}} {
 		if d.host == "" {
 			continue
 		}
