@@ -104,7 +104,16 @@ func (s *Server) verify(ctx context.Context, token string) (db.AdminToken, bool)
 func (s *Server) Handler() http.Handler {
 	streamable := sdk.NewStreamableHTTPHandler(
 		func(*http.Request) *sdk.Server { return s.newMCPServer() },
-		&sdk.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: MaxBodyBytes})
+		&sdk.StreamableHTTPOptions{
+			Stateless:           true,
+			MaxRequestBodyBytes: MaxBodyBytes,
+			// The SDK refuses a request that reaches a loopback listener
+			// with a non-localhost Host (DNS rebinding protection). Behind
+			// the TLS proxy every request does exactly that, with the
+			// public name. The host step above already admits only the
+			// one configured name, which is the stricter check.
+			DisableLocalhostProtection: true,
+		})
 
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := recordFrom(r.Context())

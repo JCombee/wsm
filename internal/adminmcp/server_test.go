@@ -613,3 +613,32 @@ func TestGetIsNotAnAPI(t *testing.T) {
 		t.Error("GET was not audited")
 	}
 }
+
+// TestProxiedHost is the path behind Caddy: the listener is on loopback and
+// the Host header is the public name. The SDK's own localhost check must not
+// refuse it; the server's exact host check decides.
+func TestProxiedHost(t *testing.T) {
+	e := newTestEnv(t)
+	e.srv.Host = "mcp.example.com"
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	for _, tc := range []struct {
+		name string
+		host string
+		want int
+	}{
+		{"public name", "mcp.example.com", 200},
+		{"other name", "evil.example.com", 421},
+		{"loopback name", strings.TrimPrefix(e.ts.URL, "http://"), 421},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body, _ := e.do(http.MethodPost, Path, bearer(e.token), list,
+				func(r *http.Request) { r.Host = tc.host })
+			if code != tc.want {
+				t.Fatalf("status %d, want %d: %s", code, tc.want, body)
+			}
+			if tc.want == 200 && !strings.Contains(body, "projects_list") {
+				t.Fatalf("tools/list misses projects_list: %s", body)
+			}
+		})
+	}
+}
