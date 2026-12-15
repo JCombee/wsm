@@ -43,3 +43,4 @@ and [0029](./0029-push-requests) for push requests.
 - [0030: Step-up for approvals in the dashboard](./0030-step-up)
 - [0031: low_trust_review, the MCP gateway and the audit summary under wsm](./0031-low-trust-mcp-gateway-audit-summary)
 - [0032: wsm doctor and its read-only status routes](./0032-wsm-doctor)
+- [0033: Admin MCP for the owner](./0033-admin-mcp)
