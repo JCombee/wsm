@@ -380,12 +380,29 @@ func runServe(e env) error {
 
 	// The admin MCP (ADR 0033): its tools run the CLI's own API handlers
 	// in this process. It has its own listener and its own tokens.
+	waitAdminJobs := func(context.Context) {}
 	if cfg.adminHost != "" {
 		backend, stopBackend := apiServer.NewLocalClient()
 		defer stopBackend()
-		adminSrv := adminmcp.NewHTTPServer((&adminmcp.Server{
+		// The jobs of the long tools run on their own context: a signal
+		// does not stop them at once. Shutdown waits for them a while,
+		// then cuts them off; the next start marks them interrupted.
+		jobCtx, stopJobs := context.WithCancel(context.WithoutCancel(ctx))
+		defer stopJobs()
+		adminState := &adminmcp.Server{
 			Store: store, Audit: auditLog, Backend: backend, Host: cfg.adminHost, Logf: logger.Printf, Version: version,
-		}).Handler(), logger)
+			JobContext: jobCtx,
+		}
+		if err := adminState.Recover(ctx); err != nil {
+			return fmt.Errorf("admin mcp: recover jobs: %w", err)
+		}
+		waitAdminJobs = func(c context.Context) {
+			if !adminState.WaitJobs(c) {
+				logger.Printf("admin mcp: jobs still running at shutdown; the next start marks them interrupted")
+			}
+			stopJobs()
+		}
+		adminSrv := adminmcp.NewHTTPServer(adminState.Handler(), logger)
 		adminLn, err := adminmcp.Listen(ctx, cfg.adminAddr)
 		if err != nil {
 			return fmt.Errorf("admin mcp: %w", err)
@@ -412,6 +429,7 @@ func runServe(e env) error {
 			shutdownErr = err
 		}
 	}
+	waitAdminJobs(shutdownCtx)
 	if serveErr != nil {
 		return serveErr
 	}

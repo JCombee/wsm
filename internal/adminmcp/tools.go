@@ -46,8 +46,8 @@ type Backend interface {
 	StopSandbox(ctx context.Context, project, sandbox string) error
 }
 
-// maxToolRun bounds a tool that builds or waits. A tool keeps running when
-// the client goes away, as the CLI's request does not stop either.
+// maxToolRun bounds the work of a job. A job keeps running when the client
+// goes away, as the CLI's request does not stop either.
 const maxToolRun = 30 * time.Minute
 
 // maxProvisionWait is the longest wait_seconds of controlroom_provision.
@@ -58,9 +58,14 @@ type tool struct {
 	name, description string
 	schema            json.RawMessage
 	readOnly          bool
-	// long marks a tool that can take minutes.
-	long bool
-	run  func(ctx context.Context, b Backend, args json.RawMessage) (any, error)
+	// run is a quick tool.
+	run func(ctx context.Context, b Backend, args json.RawMessage) (any, error)
+	// prep is a long tool, one that can take minutes (ADR 0033, point 9). It
+	// validates the arguments at once and returns the work, which runs as a
+	// background job. A tool has run, prep or runS.
+	prep func(b Backend, args json.RawMessage) (prepared, error)
+	// runS is a tool about the server's own state, such as the jobs.
+	runS func(ctx context.Context, s *Server, args json.RawMessage) (any, error)
 }
 
 // errArgs marks arguments the caller has to fix.
@@ -128,6 +133,21 @@ func withProject(fn func(ctx context.Context, b Backend, project string) (any, e
 			return nil, err
 		}
 		return fn(ctx, b, a.Project)
+	}
+}
+
+// prepProject is withProject for a long tool: the project is checked now,
+// fn runs in the job.
+func prepProject(fn func(ctx context.Context, b Backend, project string) (any, error)) func(Backend, json.RawMessage) (prepared, error) {
+	return func(b Backend, raw json.RawMessage) (prepared, error) {
+		var a projectOnly
+		if err := decodeArgs(raw, &a); err != nil {
+			return nil, err
+		}
+		if err := a.check(); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) (any, error) { return fn(ctx, b, a.Project) }, nil
 	}
 }
 
@@ -255,9 +275,9 @@ func tools() []tool {
 				return b.CreateProject(ctx, api.CreateProjectRequest{Slug: a.Slug, Name: a.Name, Image: a.Image,
 					Containerfile: a.Containerfile, RepoURL: a.Repo, BaseBranch: a.Branch, AppPort: a.AppPort})
 			}},
-		{name: "project_image", description: "Build or pull a project's image now and wait for it. A build can take minutes.",
-			schema: json.RawMessage(projectArgs), long: true,
-			run: withProject(func(ctx context.Context, b Backend, p string) (any, error) { return b.ProjectImage(ctx, p) })},
+		{name: "project_image", description: "Build or pull a project's image. A build can take minutes, so this starts a background job and returns its ID at once; follow it with job_status.",
+			schema: json.RawMessage(projectArgs),
+			prep:   prepProject(func(ctx context.Context, b Backend, p string) (any, error) { return b.ProjectImage(ctx, p) })},
 		{name: "project_key", description: "Show the public deploy key of a project with a repository. Add it to the repository as a deploy key.",
 			schema: json.RawMessage(projectArgs), readOnly: true,
 			run: withProject(func(ctx context.Context, b Backend, p string) (any, error) { return b.DeployKey(ctx, p) })},
@@ -265,14 +285,15 @@ func tools() []tool {
 		{name: "controlroom_create", description: "Create a project's control room (its Linux user and ceiling). It does not start it.",
 			schema: json.RawMessage(projectArgs),
 			run:    withProject(func(ctx context.Context, b Backend, p string) (any, error) { return b.CreateControlRoom(ctx, p) })},
-		{name: "controlroom_build", description: "Build the control room images and pull the object store image. It takes minutes and approves nothing: " +
+		{name: "controlroom_build", description: "Build the control room images and pull the object store image. It takes minutes, so this starts a background job and returns its ID at once; " +
+			"job_status gives the image IDs when it is done. A build that is already running is returned, not started twice. It approves nothing: " +
 			"give the image IDs to controlroom_images for each project.",
-			schema: json.RawMessage(noArgs), long: true,
-			run: func(ctx context.Context, b Backend, raw json.RawMessage) (any, error) {
+			schema: json.RawMessage(noArgs),
+			prep: func(b Backend, raw json.RawMessage) (prepared, error) {
 				if err := decodeArgs(raw, &struct{}{}); err != nil {
 					return nil, err
 				}
-				return b.BuildControlRoomImages(ctx)
+				return func(ctx context.Context) (any, error) { return b.BuildControlRoomImages(ctx) }, nil
 			}},
 		{name: "controlroom_images", description: "Approve the image IDs (64 hex characters each) a project's control room runs, as returned by controlroom_build. A running pod keeps its images until it starts again.",
 			schema: json.RawMessage(`{"type":"object","properties":{
@@ -310,13 +331,13 @@ func tools() []tool {
 				}
 				return map[string]any{"project": p, "result": "stopped"}, nil
 			})},
-		{name: "controlroom_provision", description: "Have the control room's Paperclip seed the stack's company and the owner. The board must be ready; wait_seconds waits for it.",
+		{name: "controlroom_provision", description: "Have the control room's Paperclip seed the stack's company and the owner. The board must be ready; wait_seconds waits for it. " +
+			"This starts a background job and returns its ID at once; follow it with job_status.",
 			schema: json.RawMessage(`{"type":"object","properties":{
 				"project":{"type":"string","description":"the project's slug"},
 				"wait_seconds":{"type":"integer","minimum":0,"maximum":1800,"description":"how long to wait for the board; default 0"}
 			},"required":["project"],"additionalProperties":false}`),
-			long: true,
-			run: func(ctx context.Context, b Backend, raw json.RawMessage) (any, error) {
+			prep: func(b Backend, raw json.RawMessage) (prepared, error) {
 				var a struct {
 					Project     string `json:"project"`
 					WaitSeconds int    `json:"wait_seconds"`
@@ -330,7 +351,9 @@ func tools() []tool {
 				if a.WaitSeconds < 0 || a.WaitSeconds > maxProvisionWait {
 					return nil, argErr("wait_seconds must be 0 to %d", maxProvisionWait)
 				}
-				return b.ProvisionControlRoom(ctx, a.Project, time.Duration(a.WaitSeconds)*time.Second)
+				return func(ctx context.Context) (any, error) {
+					return b.ProvisionControlRoom(ctx, a.Project, time.Duration(a.WaitSeconds)*time.Second)
+				}, nil
 			}},
 
 		{name: "sandbox_create", description: "Create a sandbox in a project. It does not start it.",
@@ -345,10 +368,40 @@ func tools() []tool {
 				}
 				return b.CreateSandbox(ctx, a.Project, a.Sandbox)
 			}},
-		{name: "sandbox_start", description: "Start a sandbox.", schema: json.RawMessage(sandboxArgs), long: true,
-			run: withSandbox(func(ctx context.Context, b Backend, p, s string) error { return b.StartSandbox(ctx, p, s) }, "started")},
+		{name: "sandbox_start", description: "Start a sandbox. This starts a background job and returns its ID at once; follow it with job_status.",
+			schema: json.RawMessage(sandboxArgs),
+			prep: func(b Backend, raw json.RawMessage) (prepared, error) {
+				var a sandboxTarget
+				if err := decodeArgs(raw, &a); err != nil {
+					return nil, err
+				}
+				if err := a.check(); err != nil {
+					return nil, err
+				}
+				return func(ctx context.Context) (any, error) {
+					if err := b.StartSandbox(ctx, a.Project, a.Sandbox); err != nil {
+						return nil, err
+					}
+					return map[string]any{"project": a.Project, "sandbox": a.Sandbox, "result": "started"}, nil
+				}, nil
+			}},
 		{name: "sandbox_stop", description: "Stop a sandbox.", schema: json.RawMessage(sandboxArgs),
 			run: withSandbox(func(ctx context.Context, b Backend, p, s string) error { return b.StopSandbox(ctx, p, s) }, "stopped")},
+
+		{name: "job_status", description: "Show a background job started by a long tool (controlroom_build, project_image, controlroom_provision, sandbox_start): its state " +
+			"(running, succeeded, failed, interrupted), its result or its error. With wait_seconds it waits until the job is done or the time is up.",
+			schema: json.RawMessage(`{"type":"object","properties":{
+				"job":{"type":"string","description":"the job ID, as the long tool returned it"},
+				"wait_seconds":{"type":"integer","minimum":0,"maximum":50,"description":"how long to wait for the job to finish; default 0"}
+			},"required":["job"],"additionalProperties":false}`),
+			readOnly: true,
+			runS:     func(ctx context.Context, s *Server, raw json.RawMessage) (any, error) { return s.jobStatus(ctx, raw) }},
+		{name: "jobs_list", description: "List the recent background jobs, newest first, without their results. Use job_status for a result.",
+			schema: json.RawMessage(`{"type":"object","properties":{
+				"limit":{"type":"integer","minimum":1,"maximum":100,"description":"how many jobs; default 20"}
+			},"additionalProperties":false}`),
+			readOnly: true,
+			runS:     func(ctx context.Context, s *Server, raw json.RawMessage) (any, error) { return s.jobsList(ctx, raw) }},
 	}
 }
 
@@ -394,12 +447,16 @@ func (s *Server) handle(t tool) sdk.ToolHandler {
 		if req != nil && req.Params != nil {
 			raw = req.Params.Arguments
 		}
-		if t.long {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), maxToolRun)
-			defer cancel()
+		var out any
+		var err error
+		switch {
+		case t.prep != nil:
+			out, err = s.startLong(ctx, t, rec, raw)
+		case t.runS != nil:
+			out, err = t.runS(ctx, s, raw)
+		default:
+			out, err = t.run(ctx, s.Backend, raw)
 		}
-		out, err := t.run(ctx, s.Backend, raw)
 		switch {
 		case errors.Is(err, errArgs):
 			rec.deny(shorten(err.Error()))
@@ -409,9 +466,25 @@ func (s *Server) handle(t tool) sdk.ToolHandler {
 			rec.fail(shorten(err.Error()))
 			return errorResult(shorten(err.Error())), nil
 		}
-		rec.detail = "ok"
+		if ans, ok := out.(jobAnswer); ok {
+			rec.detail = "job " + ans.Job
+			if ans.Deduplicated {
+				rec.detail += " (already running)"
+			}
+		} else {
+			rec.detail = "ok"
+		}
 		return jsonResult(out), nil
 	}
+}
+
+// startLong validates the arguments of a long tool and starts its job.
+func (s *Server) startLong(ctx context.Context, t tool, rec *record, raw json.RawMessage) (any, error) {
+	work, err := t.prep(s.Backend, raw)
+	if err != nil {
+		return nil, err
+	}
+	return s.startJob(ctx, t.name, rec.tokenName, rec.committed, raw, work)
 }
 
 // shorten keeps an error message short and on one line, for the audit log

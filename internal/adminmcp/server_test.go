@@ -27,6 +27,22 @@ type fakeBackend struct {
 	mu    sync.Mutex
 	calls []string
 	err   error
+	// gate, when set, holds the long tools until it is closed.
+	gate chan struct{}
+}
+
+// hold blocks a long tool on the gate, if there is one.
+func (f *fakeBackend) hold(ctx context.Context) {
+	f.mu.Lock()
+	g := f.gate
+	f.mu.Unlock()
+	if g == nil {
+		return
+	}
+	select {
+	case <-g:
+	case <-ctx.Done():
+	}
 }
 
 func (f *fakeBackend) record(format string, args ...any) error {
@@ -55,7 +71,8 @@ func (f *fakeBackend) CreateProject(_ context.Context, r api.CreateProjectReques
 	return api.Project{Slug: r.Slug}, f.record("create_project %s image=%q cf=%q repo=%q branch=%q port=%d",
 		r.Slug, r.Image, r.Containerfile, r.RepoURL, r.BaseBranch, r.AppPort)
 }
-func (f *fakeBackend) ProjectImage(_ context.Context, p string) (api.ProjectImage, error) {
+func (f *fakeBackend) ProjectImage(ctx context.Context, p string) (api.ProjectImage, error) {
+	f.hold(ctx)
 	return api.ProjectImage{Image: "img", ID: "id"}, f.record("project_image %s", p)
 }
 func (f *fakeBackend) DeployKey(_ context.Context, p string) (api.DeployKey, error) {
@@ -76,7 +93,8 @@ func (f *fakeBackend) ControlRoomBoard(_ context.Context, p string) (api.BoardSt
 func (f *fakeBackend) CreateControlRoom(_ context.Context, p string) (api.ControlRoom, error) {
 	return api.ControlRoom{Project: p}, f.record("create_controlroom %s", p)
 }
-func (f *fakeBackend) BuildControlRoomImages(context.Context) (api.BuiltImages, error) {
+func (f *fakeBackend) BuildControlRoomImages(ctx context.Context) (api.BuiltImages, error) {
+	f.hold(ctx)
 	return api.BuiltImages{Image: strings.Repeat("a", 64), S3Image: strings.Repeat("b", 64)}, f.record("build_images")
 }
 func (f *fakeBackend) SetControlRoomImages(_ context.Context, p, i, s string) (api.ControlRoom, error) {
@@ -88,7 +106,8 @@ func (f *fakeBackend) StartControlRoom(_ context.Context, p string) error {
 func (f *fakeBackend) StopControlRoom(_ context.Context, p string) error {
 	return f.record("stop_controlroom %s", p)
 }
-func (f *fakeBackend) ProvisionControlRoom(_ context.Context, p string, w time.Duration) (api.Provisioned, error) {
+func (f *fakeBackend) ProvisionControlRoom(ctx context.Context, p string, w time.Duration) (api.Provisioned, error) {
+	f.hold(ctx)
 	return api.Provisioned{CompanyID: "c1"}, f.record("provision %s wait=%s", p, w)
 }
 func (f *fakeBackend) Sandboxes(_ context.Context, p string) ([]api.Sandbox, error) {
@@ -97,7 +116,8 @@ func (f *fakeBackend) Sandboxes(_ context.Context, p string) ([]api.Sandbox, err
 func (f *fakeBackend) CreateSandbox(_ context.Context, p, s string) (api.Sandbox, error) {
 	return api.Sandbox{Slug: s, Project: p}, f.record("create_sandbox %s/%s", p, s)
 }
-func (f *fakeBackend) StartSandbox(_ context.Context, p, s string) error {
+func (f *fakeBackend) StartSandbox(ctx context.Context, p, s string) error {
+	f.hold(ctx)
 	return f.record("start_sandbox %s/%s", p, s)
 }
 func (f *fakeBackend) StopSandbox(_ context.Context, p, s string) error {
@@ -424,6 +444,7 @@ func TestToolSet(t *testing.T) {
 		"project_create", "project_image", "project_key",
 		"controlroom_create", "controlroom_build", "controlroom_images", "controlroom_start", "controlroom_stop", "controlroom_provision",
 		"sandbox_create", "sandbox_start", "sandbox_stop",
+		"job_status", "jobs_list",
 	}
 	var got []string
 	for _, tl := range tools() {
@@ -506,21 +527,16 @@ func TestTools(t *testing.T) {
 		{"project_create", `{"image":"a"}`, "", "slug is required", true},
 		{"project_create", `{"slug":"app","image":"a","cpu_millis":9999}`, "", "unknown field", true},
 		{"project_create", `{"slug":"app","containerfile":"` + strings.Repeat("x", db.MaxContainerfile+1) + `"}`, "", "at most", true},
-		{"project_image", `{"project":"app"}`, "project_image app", `"id":"id"`, false},
 		{"project_key", `{"project":"app"}`, "deploy_key app", `ssh-ed25519 AAAA`, false},
 		{"controlroom_create", `{"project":"app"}`, "create_controlroom app", `"project":"app"`, false},
-		{"controlroom_build", `{}`, "build_images", img, false},
 		{"controlroom_images", `{"project":"app","image":"` + img + `","s3_image":"` + s3 + `"}`, "set_images app " + img + " " + s3, `"s3_image":"` + s3 + `"`, false},
 		{"controlroom_images", `{"project":"app","image":"` + img + `"}`, "", "required", true},
 		{"controlroom_start", `{"project":"app"}`, "start_controlroom app", `"starting"`, false},
 		{"controlroom_stop", `{"project":"app"}`, "stop_controlroom app", `"stopped"`, false},
-		{"controlroom_provision", `{"project":"app"}`, "provision app wait=0s", `"company_id":"c1"`, false},
-		{"controlroom_provision", `{"project":"app","wait_seconds":90}`, "provision app wait=1m30s", `"company_id":"c1"`, false},
 		{"controlroom_provision", `{"project":"app","wait_seconds":1801}`, "", "wait_seconds", true},
 		{"controlroom_provision", `{"project":"app","wait_seconds":-1}`, "", "wait_seconds", true},
 		{"sandbox_create", `{"project":"app","sandbox":"main"}`, "create_sandbox app/main", `"slug":"main"`, false},
 		{"sandbox_create", `{"project":"app"}`, "", "required", true},
-		{"sandbox_start", `{"project":"app","sandbox":"main"}`, "start_sandbox app/main", `"started"`, false},
 		{"sandbox_stop", `{"project":"app","sandbox":"main"}`, "stop_sandbox app/main", `"stopped"`, false},
 		{"sandbox_stop", `{"project":"app","sandbox":"main","force":true}`, "", "unknown field", true},
 	} {

@@ -53,6 +53,11 @@ type record struct {
 	denied bool   // one of our layers refused the request
 	failed bool   // a tool failed although the HTTP request succeeded
 	detail string // why, or what a tool did
+
+	// committed is closed once the request's own event is stored (or its
+	// storing failed). A job waits for it, so the event of its end always
+	// follows the event of its start.
+	committed chan struct{}
 }
 
 func (r *record) deny(detail string) { r.denied, r.detail = true, detail }
@@ -73,6 +78,7 @@ func newRecord(r *http.Request) *record {
 		path:       auditPath(r.URL.EscapedPath()),
 		authScheme: authScheme(r.Header.Get("Authorization")),
 		hasOrigin:  len(r.Header.Values("Origin")) > 0,
+		committed:  make(chan struct{}),
 	}
 	if p := r.Header.Get("Mcp-Protocol-Version"); protocolPattern.MatchString(p) {
 		rec.protocol = p
@@ -217,6 +223,7 @@ func (w *auditingWriter) commit(status int) bool {
 		return !w.failed
 	}
 	w.done = true
+	defer close(w.rec.committed)
 	e, err := w.rec.event(status)
 	if err == nil {
 		_, err = w.audit.Append(w.ctx, e)

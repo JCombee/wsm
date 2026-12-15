@@ -47,6 +47,15 @@ const Path = "/mcp"
 type Store interface {
 	AdminTokenByHash(ctx context.Context, hash string) (db.AdminToken, error)
 	TouchAdminToken(ctx context.Context, id string) error
+
+	// The jobs of the long tools (ADR 0033, point 9).
+	CreateAdminJob(ctx context.Context, tool, argsJSON, tokenName string) (db.AdminJob, error)
+	FinishAdminJob(ctx context.Context, id, state, resultJSON, errMsg string) error
+	AdminJob(ctx context.Context, id string) (db.AdminJob, error)
+	AdminJobs(ctx context.Context, limit int) ([]db.AdminJob, error)
+	RunningAdminJob(ctx context.Context, tool, argsJSON string) (db.AdminJob, error)
+	InterruptRunningAdminJobs(ctx context.Context) ([]db.AdminJob, error)
+	PruneAdminJobs(ctx context.Context, olderThan time.Duration) (int, error)
 }
 
 // Server serves the admin MCP.
@@ -59,6 +68,12 @@ type Server struct {
 	Host    string
 	Logf    func(format string, args ...any)
 	Version string
+	// JobContext is the context the background jobs run on. When it is
+	// done, wsm is going down: jobs stop and stay running in the database,
+	// and the next start marks them interrupted. Nil means never.
+	JobContext context.Context
+
+	jobs jobState
 }
 
 func (s *Server) logf(format string, args ...any) {
