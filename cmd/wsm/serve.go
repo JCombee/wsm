@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JCombee/wsm/internal/adminmcp"
 	"github.com/JCombee/wsm/internal/api"
 	"github.com/JCombee/wsm/internal/audit"
 	"github.com/JCombee/wsm/internal/auth"
@@ -313,7 +314,7 @@ func runServe(e env) error {
 		return err
 	}
 	servers := []*http.Server{apiSrv, mcpSrv}
-	errc := make(chan error, 4)
+	errc := make(chan error, 8)
 	go func() { errc <- fmt.Errorf("serve api: %w", apiSrv.Serve(ln)) }()
 	go func() { errc <- fmt.Errorf("serve mcp: %w", mcpSrv.Serve(mcpLn)) }()
 	logger.Printf("wsm %s serving the api on %s and mcp on %s", version, ln.Addr(), mcpLn.Addr())
@@ -374,6 +375,23 @@ func runServe(e env) error {
 		}
 		servers = append(servers, srv)
 		logger.Printf("%ss for *.%s on %s", fd.name, fd.domain, fd.addr)
+	}
+
+	// The admin MCP (ADR 0033): its tools run the CLI's own API handlers
+	// in this process. It has its own listener and its own tokens.
+	if cfg.adminHost != "" {
+		backend, stopBackend := apiServer.NewLocalClient()
+		defer stopBackend()
+		adminSrv := adminmcp.NewHTTPServer((&adminmcp.Server{
+			Store: store, Audit: auditLog, Backend: backend, Host: cfg.adminHost, Logf: logger.Printf, Version: version,
+		}).Handler(), logger)
+		adminLn, err := adminmcp.Listen(ctx, cfg.adminAddr)
+		if err != nil {
+			return fmt.Errorf("admin mcp: %w", err)
+		}
+		go func() { errc <- fmt.Errorf("serve admin mcp: %w", adminSrv.Serve(adminLn)) }()
+		servers = append(servers, adminSrv)
+		logger.Printf("admin mcp for https://%s%s on %s", cfg.adminHost, adminmcp.Path, cfg.adminAddr)
 	}
 
 	var serveErr error

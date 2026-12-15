@@ -50,6 +50,8 @@ func TestAdminTokens(t *testing.T) {
 		switch {
 		case tc.want && err != nil:
 			t.Errorf("%s: %v", tc.name, err)
+		case tc.want && got.TokenHash != hashes[tc.name]:
+			t.Errorf("%s: TokenHash = %q", tc.name, got.TokenHash)
 		case tc.want && got.Name != tc.name:
 			t.Errorf("%s: found %q", tc.name, got.Name)
 		case !tc.want && !errors.Is(err, ErrNotFound):

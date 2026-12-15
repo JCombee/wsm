@@ -89,3 +89,25 @@ func TestAdminTokenRoutesRefuseTheDashboard(t *testing.T) {
 		t.Errorf("the dashboard made a token: %v, %v", tokens, err)
 	}
 }
+
+// TestLocalClient: the in-process client reaches the CLI handler.
+func TestLocalClient(t *testing.T) {
+	_, _, s := newTestAPIWith(t, nil)
+	c, stop := s.NewLocalClient()
+	ctx := context.Background()
+	if _, err := c.CreateProject(ctx, CreateProjectRequest{Slug: "app", Image: "localhost/wsm-test:latest"}); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := c.Projects(ctx)
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("Projects = %+v, %v", ps, err)
+	}
+	if _, err := c.CreateProject(ctx, CreateProjectRequest{Slug: "app", Image: "img"}); err == nil ||
+		!strings.Contains(err.Error(), "already exists") {
+		t.Errorf("duplicate: %v", err)
+	}
+	stop()
+	if _, err := c.Projects(ctx); err == nil {
+		t.Error("a stopped local client still answers")
+	}
+}

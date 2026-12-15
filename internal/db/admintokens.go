@@ -18,6 +18,9 @@ type AdminToken struct {
 	ExpiresAt  *time.Time
 	RevokedAt  *time.Time
 	LastUsedAt *time.Time
+	// TokenHash is set only by AdminTokenByHash, for the caller's
+	// constant-time check; lists leave it empty.
+	TokenHash string
 }
 
 // Active reports whether the token works at now: not revoked and not
@@ -107,16 +110,26 @@ func (s *Store) AdminTokens(ctx context.Context) ([]AdminToken, error) {
 // revoked and not expired. Otherwise it returns ErrNotFound, so the caller
 // cannot tell the cases apart.
 func (s *Store) AdminTokenByHash(ctx context.Context, hash string) (AdminToken, error) {
-	t, err := scanAdminToken(s.DB.QueryRowContext(ctx,
-		`SELECT `+adminTokenColumns+` FROM admin_tokens WHERE token_hash = ?`, hash))
+	row := s.DB.QueryRowContext(ctx, `SELECT `+adminTokenColumns+`, token_hash FROM admin_tokens WHERE token_hash = ?`, hash)
+	var stored string
+	t, err := scanAdminToken(rowWith{row, &stored})
 	if err != nil {
 		return AdminToken{}, fmt.Errorf("admin token by hash: %w", err)
 	}
+	t.TokenHash = stored
 	if !t.Active(s.Now().UTC()) {
 		return AdminToken{}, fmt.Errorf("admin token by hash: %w", ErrNotFound)
 	}
 	return t, nil
 }
+
+// rowWith scans one more column after the token's own.
+type rowWith struct {
+	row   *sql.Row
+	extra *string
+}
+
+func (r rowWith) Scan(dest ...any) error { return r.row.Scan(append(dest, r.extra)...) }
 
 // TouchAdminToken records the use of a token.
 func (s *Store) TouchAdminToken(ctx context.Context, id string) error {
