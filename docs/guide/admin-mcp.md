@@ -74,7 +74,7 @@ the dashboard refuses these routes.
 | `project_image` | Build or pull the project's image (takes minutes; a background job). |
 | `project_key` | The project's public deploy key. |
 | `controlroom_create`, `controlroom_build`, `controlroom_images` | Create a control room, build the images (takes minutes; a background job), and approve the image IDs for a project. |
-| `controlroom_start`, `controlroom_stop`, `controlroom_provision` | Start and stop the pod, and seed the stack's company in Paperclip (a background job). |
+| `controlroom_start`, `controlroom_stop`, `controlroom_provision` | Start and stop the pod, and seed the stack's company in Paperclip (`controlroom_start` and `controlroom_provision` are background jobs). |
 | `sandbox_create`, `sandbox_start`, `sandbox_stop` | Create, start and stop a sandbox (`sandbox_start` is a background job). |
 | `job_status`, `jobs_list` | Follow a background job, and list the recent ones. |
 
@@ -84,8 +84,8 @@ same limits, and a sandbox it creates has origin `cli`. The argument names are i
 
 ## Long tools and jobs
 
-`controlroom_build`, `project_image`, `controlroom_provision` and
-`sandbox_start` can take minutes, longer than many MCP clients wait. They
+`controlroom_build`, `project_image`, `controlroom_start`,
+`controlroom_provision` and `sandbox_start` can take minutes, longer than many MCP clients wait. They
 check their arguments at once and then answer with a job:
 
 ```json

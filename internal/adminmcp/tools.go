@@ -315,9 +315,10 @@ func tools() []tool {
 				}
 				return b.SetControlRoomImages(ctx, a.Project, a.Image, a.S3Image)
 			}},
-		{name: "controlroom_start", description: "Start a project's control room pod. It starts in the background; its first start can take minutes. Follow it with controlroom_status.",
+		{name: "controlroom_start", description: "Start a project's control room pod. It first copies the approved images to the control room's user, which takes minutes, " +
+			"so this starts a background job and returns its ID at once; follow it with job_status, then with controlroom_status until the board is up.",
 			schema: json.RawMessage(projectArgs),
-			run: withProject(func(ctx context.Context, b Backend, p string) (any, error) {
+			prep: prepProject(func(ctx context.Context, b Backend, p string) (any, error) {
 				if err := b.StartControlRoom(ctx, p); err != nil {
 					return nil, err
 				}
@@ -388,7 +389,7 @@ func tools() []tool {
 		{name: "sandbox_stop", description: "Stop a sandbox.", schema: json.RawMessage(sandboxArgs),
 			run: withSandbox(func(ctx context.Context, b Backend, p, s string) error { return b.StopSandbox(ctx, p, s) }, "stopped")},
 
-		{name: "job_status", description: "Show a background job started by a long tool (controlroom_build, project_image, controlroom_provision, sandbox_start): its state " +
+		{name: "job_status", description: "Show a background job started by a long tool (controlroom_build, project_image, controlroom_start, controlroom_provision, sandbox_start): its state " +
 			"(running, succeeded, failed, interrupted), its result or its error. With wait_seconds it waits until the job is done or the time is up.",
 			schema: json.RawMessage(`{"type":"object","properties":{
 				"job":{"type":"string","description":"the job ID, as the long tool returned it"},

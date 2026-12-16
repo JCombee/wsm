@@ -125,6 +125,20 @@ func TestJobResultViaStatus(t *testing.T) {
 	}
 }
 
+// controlroom_start copies the images before the pod starts, which takes
+// minutes, so it is a job too.
+func TestControlRoomStartIsJob(t *testing.T) {
+	e := newTestEnv(t)
+	j := e.startJob("controlroom_start", `{"project":"app"}`)
+	done := e.finished(j.Job)
+	if done.State != "succeeded" || !strings.Contains(string(done.Result), `"starting"`) {
+		t.Fatalf("job %+v", done)
+	}
+	if calls := e.backend.called(); len(calls) != 1 || calls[0] != "start_controlroom app" {
+		t.Errorf("backend calls %q", calls)
+	}
+}
+
 func TestJobFailureViaStatus(t *testing.T) {
 	e := newTestEnv(t)
 	e.backend.err = errors.New("podman build failed: exit 1")
@@ -153,6 +167,7 @@ func TestJobInvalidArgsMakeNoJob(t *testing.T) {
 		{"project_image", `{}`},
 		{"controlroom_provision", `{"project":"app","wait_seconds":1801}`},
 		{"sandbox_start", `{"project":"app"}`},
+		{"controlroom_start", `{}`},
 	} {
 		r := e.call(tc.tool, tc.args)
 		if !r.IsError || !strings.HasPrefix(r.text(), "denied:") {

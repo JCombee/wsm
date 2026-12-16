@@ -531,7 +531,6 @@ func TestTools(t *testing.T) {
 		{"controlroom_create", `{"project":"app"}`, "create_controlroom app", `"project":"app"`, false},
 		{"controlroom_images", `{"project":"app","image":"` + img + `","s3_image":"` + s3 + `"}`, "set_images app " + img + " " + s3, `"s3_image":"` + s3 + `"`, false},
 		{"controlroom_images", `{"project":"app","image":"` + img + `"}`, "", "required", true},
-		{"controlroom_start", `{"project":"app"}`, "start_controlroom app", `"starting"`, false},
 		{"controlroom_stop", `{"project":"app"}`, "stop_controlroom app", `"stopped"`, false},
 		{"controlroom_provision", `{"project":"app","wait_seconds":1801}`, "", "wait_seconds", true},
 		{"controlroom_provision", `{"project":"app","wait_seconds":-1}`, "", "wait_seconds", true},

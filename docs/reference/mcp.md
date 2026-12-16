@@ -81,7 +81,7 @@ unknown or missing argument is denied with `denied: ...`.
 | `controlroom_create` | **`project`** | The control room. |
 | `controlroom_build` | none | A job; its result is the IDs of the built images (`image`, `s3_image`). Approves nothing. |
 | `controlroom_images` | **`project`**, **`image`**, **`s3_image`** | The control room with its approved image IDs. |
-| `controlroom_start` | **`project`** | Starts the pod in the background. |
+| `controlroom_start` | **`project`** | A job: copies the approved images to the control room's user, then starts the pod without waiting for the board. |
 | `controlroom_stop` | **`project`** | Stops the pod. |
 | `controlroom_provision` | **`project`**, `wait_seconds` (0 to 1800) | A job; its result is the company ID. |
 | `sandbox_create` | **`project`**, **`sandbox`** | The sandbox. |
@@ -94,8 +94,8 @@ A tool that fails returns `error: ...` with the manager's message.
 
 ### Jobs
 
-`project_image`, `controlroom_build`, `controlroom_provision` and
-`sandbox_start` run as background jobs ([ADR 0033](../adr/0033-admin-mcp),
+`project_image`, `controlroom_build`, `controlroom_start`,
+`controlroom_provision` and `sandbox_start` run as background jobs ([ADR 0033](../adr/0033-admin-mcp),
 point 9). They validate their arguments first (an invalid call is `denied:`
 and makes no job) and answer at once:
 
