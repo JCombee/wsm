@@ -29,4 +29,4 @@ PodmanArgs=--memory=256m --pids-limit=64
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-TimeoutStartSec=900
+TimeoutStartSec=3600

@@ -239,8 +239,10 @@ func (u *unit) limits(l limits) {
 // overlay shifting copies and chowns the whole image (about 3 GB) for the
 // pod's keep-id mapping, which took longer than systemd's default 90 s on
 // the small VM. A start that times out deletes the half-made layer and
-// begins again, so a short timeout never converges.
-const startTimeout = "TimeoutStartSec=900"
+// begins again, so a short timeout never converges. On a host with a
+// spinning, encrypted disk the copy ran at about 3 MB/s and outlasted
+// 900 s every time (16 December 2026), so the bound is an hour.
+const startTimeout = "TimeoutStartSec=3600"
 
 func (u *unit) restart() {
 	u.section("Service")
