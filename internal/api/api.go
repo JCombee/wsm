@@ -19,6 +19,7 @@ import (
 	"github.com/JCombee/wsm/internal/broker"
 	"github.com/JCombee/wsm/internal/custody"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/helper"
 	"github.com/JCombee/wsm/internal/projectconfig"
 	"github.com/JCombee/wsm/internal/sandbox"
 	"github.com/JCombee/wsm/internal/terminal"
@@ -143,6 +144,13 @@ type Server struct {
 	// Config reads and applies a project's config document (ADR 0034); nil
 	// disables those routes.
 	Config *projectconfig.Service
+	// ControlRoomStatus reads the state of a control room's pod units
+	// through wsm-helper (ADR 0034); nil makes the overview report them
+	// as unavailable.
+	ControlRoomStatus func(ctx context.Context, crUID int) ([]helper.UnitStatus, error)
+	// MirrorPath returns the path of a project's git mirror, for the
+	// overview to see whether it exists; nil means it is not reported.
+	MirrorPath func(projectID string) (string, error)
 	// Audit is read by GET /v1/audit; nil disables it.
 	Audit *audit.Log
 	// Enroll creates a one-time passkey registration link; nil disables
@@ -175,6 +183,7 @@ func (s *Server) DashboardHandler() http.Handler { return s.handler(db.OriginDas
 func (s *Server) handler(origin string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", s.status)
+	mux.HandleFunc("GET /v1/overview", s.overview)
 	mux.HandleFunc("GET /v1/projects", s.listProjects)
 	mux.HandleFunc("GET /v1/projects/{project}/status", s.projectStatus)
 	mux.HandleFunc("POST /v1/projects", s.createProject)

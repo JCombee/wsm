@@ -278,7 +278,8 @@ func runServe(e env) error {
 
 	apiServer := &api.Server{Manager: mgr, Broker: brk, UserName: helper.UserName, Audit: auditLog,
 		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Custody: custodySvc, Logf: logger.Printf,
-		Config:  &projectconfig.Service{Manager: mgr, Broker: brk, Custody: custodySvc},
+		Config:            &projectconfig.Service{Manager: mgr, Broker: brk, Custody: custodySvc},
+		ControlRoomStatus: hc.ControlRoomStatus, MirrorPath: mirrors.Path,
 		Version: version}
 	if cfg.dashHost != "" {
 		apiServer.Host = api.HostInfo{DashboardHost: cfg.dashHost, PreviewDomain: cfg.previewDomain,
