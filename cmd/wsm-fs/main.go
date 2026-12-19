@@ -6,6 +6,7 @@
 //	wsm-fs exec <pidfile> <timeout-seconds> -- <argv...>
 //	wsm-fs stop <pidfile> <grace-seconds>
 //	wsm-fs ready
+//	wsm-fs connect
 //
 // The file operations read one JSON request from stdin and write one JSON
 // response to stdout (internal/fsproto). They exit non-zero only when they
@@ -39,6 +40,8 @@ func main() {
 		case fsproto.OpReady:
 			fmt.Fprintln(os.Stdout, "ok")
 			os.Exit(0)
+		case fsproto.OpConnect:
+			os.Exit(runConnect(os.Args[2:], fsproto.ConnectAddr, os.Stdin, os.Stdout, os.Stderr, connectDialTimeout))
 		}
 	}
 	if len(os.Args) != 2 {

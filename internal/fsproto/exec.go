@@ -26,11 +26,29 @@ import (
 //
 // ready exits 0; the tenant API runs it to see that a new sandbox accepts
 // execs.
+//
+// connect pipes stdin and stdout to one fixed TCP endpoint inside the
+// sandbox, ConnectAddr (ADR 0035). It takes no argument: the endpoint is a
+// constant, so a caller can never choose a host or a port. It exits 0 when
+// the connection ended normally and ExitConnectFailed when it could not
+// connect (nothing listens). The tenant API runs it under exec.
 const (
-	OpExec  = "exec"
-	OpStop  = "stop"
-	OpReady = "ready"
+	OpExec    = "exec"
+	OpStop    = "stop"
+	OpReady   = "ready"
+	OpConnect = "connect"
 )
+
+// The one endpoint wsm-fs connect reaches: the Paperclip Runner's listener
+// in a sandbox. Never an argument.
+const (
+	ConnectHost = "127.0.0.1"
+	ConnectPort = 43127
+	ConnectAddr = "127.0.0.1:43127"
+)
+
+// ExitConnectFailed is the exit code of wsm-fs connect when it cannot connect.
+const ExitConnectFailed = 2
 
 // Exit codes of wsm-fs exec, as timeout(1) and shells use them.
 const (
@@ -69,6 +87,9 @@ func ExecArgv(pidFile string, timeoutSeconds int, argv []string) []string {
 func StopArgv(pidFile string, graceSeconds int) []string {
 	return []string{Binary, OpStop, pidFile, strconv.Itoa(graceSeconds)}
 }
+
+// ConnectArgv returns the command that runs wsm-fs connect.
+func ConnectArgv() []string { return []string{Binary, OpConnect} }
 
 // ReadyArgv returns the command that checks a sandbox accepts execs.
 func ReadyArgv() []string { return []string{Binary, OpReady} }
