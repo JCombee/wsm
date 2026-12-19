@@ -23,6 +23,7 @@ import { SANDBOX_ID_RE } from "./lease.ts";
 
 export const TENANT_SOCKET = "/run/wsm/tenant.sock";
 export const EXEC_PROTOCOL = "wsm-exec.v1";
+export const CONNECT_PROTOCOL = "wsm-connect.v1";
 export const MAX_FRAME = 1 << 20;
 export const FRAME = {
   stdin: 0x00,
@@ -536,6 +537,65 @@ export class TenantClient {
         res.on("error", reject);
       });
       req.on("timeout", () => req.destroy(new TenantError("tenant API code bundle timed out", 0)));
+      req.on("error", (e) => {
+        if (!answered) reject(e instanceof TenantError ? e : new TenantError(`tenant API: ${printable(e.message)}`, 0));
+      });
+      req.end();
+    });
+  }
+
+  /**
+   * openConnect opens a raw byte stream to the Runner's listener in a sandbox
+   * (ADR 0035). The route takes no body, query or header that chooses a host,
+   * a port or a path: wsm connects to one fixed endpoint in the sandbox.
+   * After the 101 the socket carries the sandbox's bytes; head holds those
+   * that came in with the 101.
+   */
+  openConnect(id: string): Promise<{ socket: Socket; head: Buffer }> {
+    if (!SANDBOX_ID_RE.test(id)) return Promise.reject(new TenantError("invalid sandbox id", 0));
+    return new Promise((resolve, reject) => {
+      let answered = false;
+      const req = http.request({
+        socketPath: this.socketPath,
+        agent: false,
+        method: "POST",
+        path: `/v1/tenant/sandboxes/${id}/connect`,
+        host: "tenant",
+        headers: { connection: "Upgrade", upgrade: CONNECT_PROTOCOL, "content-length": 0 },
+        timeout: REQUEST_TIMEOUT_MS,
+      });
+      req.on("upgrade", (res, socket, head) => {
+        answered = true;
+        if (res.statusCode !== 101 || String(res.headers.upgrade ?? "").toLowerCase() !== CONNECT_PROTOCOL) {
+          socket.destroy();
+          reject(new TenantError(`tenant API connect: unexpected upgrade (status ${res.statusCode})`, res.statusCode ?? 0));
+          return;
+        }
+        socket.setTimeout(0);
+        resolve({ socket, head });
+      });
+      req.on("response", (res) => {
+        answered = true;
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (c: Buffer) => {
+          size += c.length;
+          if (size <= MAX_RESPONSE) chunks.push(c);
+        });
+        res.on("end", () => {
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            // The status says enough.
+          }
+          reject(TenantClient.fail("connect", { status: res.statusCode ?? 0, body: parsed }));
+        });
+        res.on("error", reject);
+      });
+      req.on("timeout", () => {
+        if (!answered) req.destroy(new TenantError("tenant API connect request timed out", 0));
+      });
       req.on("error", (e) => {
         if (!answered) reject(e instanceof TenantError ? e : new TenantError(`tenant API: ${printable(e.message)}`, 0));
       });

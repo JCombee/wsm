@@ -37,6 +37,7 @@ const manifest: PaperclipPluginManifestV1 = {
         nativeSyncIn: true,
         nativeSyncOut: true,
         duplexCommandStream: true,
+        runnerWebSocketIngress: true,
       },
     },
   ],

@@ -17,9 +17,10 @@ ARG BASE=docker.io/library/node@sha256:6709bf854652e2d21610e952df82ff9c0b98cc731
 # the image. A plugin that fails its typecheck or a test gives no image.
 FROM ${BASE} AS plugin
 # git: the origin tests (test/origin.test.ts) run real git, as the plugin
-# does in the control room.
+# does in the control room. openssl: the runner ingress tests make a throwaway
+# CA and leaf for 127.0.0.1 (test/runner-ingress.test.ts).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git \
+ && apt-get install -y --no-install-recommends git openssl \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY integrations/paperclip-provider/package.json integrations/paperclip-provider/package-lock.json integrations/paperclip-provider/tsconfig.json ./

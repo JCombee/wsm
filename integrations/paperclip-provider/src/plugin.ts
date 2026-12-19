@@ -17,6 +17,8 @@ import type {
   PluginEnvironmentRealizeWorkspaceResult,
   PluginEnvironmentReleaseLeaseParams,
   PluginEnvironmentResumeLeaseParams,
+  PluginEnvironmentRunnerIngressEndpoint,
+  PluginEnvironmentRunnerIngressEndpointParams,
   PluginEnvironmentSyncInParams,
   PluginEnvironmentSyncOutParams,
   PluginEnvironmentSyncResult,
@@ -29,6 +31,7 @@ import { DuplexChannels } from "./duplex.ts";
 import { AUDIT_EVENT_TYPES, EventForwarder } from "./events.ts";
 import { describe, runExec, setTenantClient, type ExecLog, type ExecSpec } from "./exec.ts";
 import { Origin } from "./origin.ts";
+import { RunnerIngress } from "./runner-ingress.ts";
 import { Sandboxes } from "./sandboxes.ts";
 import { syncIn, syncOut, type SyncContext } from "./sync.ts";
 import { TenantClient } from "./tenant.ts";
@@ -74,6 +77,9 @@ const duplex = new DuplexChannels({
   cwd: WORKSPACE_DIR,
   deps: { open: (sandbox, spec, handlers) => tenant.openExec(sandbox, spec, handlers) },
 });
+const ingress = new RunnerIngress({ open: (sandbox) => tenant.openConnect(sandbox), log });
+/** RUNNER_PORT is where the Paperclip Runner listens in a sandbox; wsm connects there and nowhere else. */
+const RUNNER_PORT = 43127;
 const seenExtraKeys = new Set<string>();
 
 /** parseConfig parses the host-built config of a lease or exec hook. */
@@ -109,6 +115,7 @@ async function syncContext(params: PluginEnvironmentSyncInParams | PluginEnviron
 async function release(params: PluginEnvironmentReleaseLeaseParams, hook: string): Promise<PluginEnvironmentTerminationReceipt | void> {
   if (params.providerLeaseId === null) return;
   duplex.closeLease(params.providerLeaseId);
+  ingress.revokeLease(params.providerLeaseId);
   await sandboxes.release(params.providerLeaseId, hook);
   return { providerLeaseId: params.providerLeaseId, state: "destroyed" };
 }
@@ -199,6 +206,16 @@ const plugin = definePlugin({
     return { cwd: WORKSPACE_DIR, metadata: { provider: "wsm", remoteCwd: WORKSPACE_DIR } };
   },
 
+  // The runner ingress (ADR 0035): Paperclip dials the wss: endpoint we return
+  // for the lease; the bytes go through wsm's tenant API to the Runner in the
+  // sandbox. The port Paperclip names is the Runner's, and wsm accepts no other.
+  async onEnvironmentRunnerIngressEndpoint(params: PluginEnvironmentRunnerIngressEndpointParams): Promise<PluginEnvironmentRunnerIngressEndpoint> {
+    parseConfig(params.config);
+    if (params.port !== RUNNER_PORT) throw new Error(`wsm runner ingress: port ${String(params.port)} is not the Runner's`);
+    const lease = await sandboxes.resolve(params.lease.providerLeaseId, true);
+    return await ingress.endpoint(lease.leaseId, lease.sandbox, params.path);
+  },
+
   async onEnvironmentExecute(params: PluginEnvironmentExecuteParams): Promise<PluginEnvironmentExecuteResult> {
     const cfg = parseConfig(params.config);
     const lease = await sandboxes.resolve(params.lease.providerLeaseId);
@@ -263,6 +280,7 @@ const plugin = definePlugin({
   async onShutdown() {
     await events.flush();
     await duplex.closeAll();
+    await ingress.closeAll();
   },
 });
 
