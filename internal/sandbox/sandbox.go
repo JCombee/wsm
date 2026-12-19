@@ -230,6 +230,10 @@ type ProjectSpec struct {
 // ValidSlug reports whether s is a valid project or sandbox slug.
 func ValidSlug(s string) bool { return slugPattern.MatchString(s) }
 
+// ValidImageRef reports whether s is an acceptable registry image
+// reference, the check CreateProject makes.
+func ValidImageRef(s string) bool { return imagePattern.MatchString(s) }
+
 func (s *ProjectSpec) validate() error {
 	if s.CPUMillis == 0 {
 		s.CPUMillis = DefaultCPUMillis

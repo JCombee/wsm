@@ -364,6 +364,16 @@ func (m *Manager) SetMaxSandboxes(ctx context.Context, projectSlug string, n int
 // checks it again with its own configuration.
 var wsm0 = netip.MustParseAddr(netpolicy.DefaultWSM0Addr)
 
+// ValidEgress checks an egress allowlist the way SetControlRoomEgress does,
+// including that no rule names wsm0, so a caller can validate before it
+// changes anything.
+func ValidEgress(rules []netpolicy.EgressRule) error {
+	if err := netpolicy.ValidateEgress(rules, wsm0); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return nil
+}
+
 // SetControlRoomEgress replaces the egress allowlist and the DNS switch of
 // a project's control room and applies them (ADR 0025). Both are part of
 // the ceiling: only the API changes them (CLAUDE.md invariant 5). The
