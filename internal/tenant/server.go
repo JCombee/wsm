@@ -21,6 +21,7 @@ import (
 
 	"github.com/JCombee/wsm/internal/audit"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/fsproto"
 )
 
 // DefaultSocketRoot holds one directory per control room, named after its
@@ -56,6 +57,12 @@ type Auditor interface {
 const (
 	DefaultReadyTimeout = 90 * time.Second
 	DefaultMaxExecs     = 32
+	// The connect route (ADR 0035): a stream with no byte for this long is
+	// closed, no stream lives longer than the maximum, and one sandbox has
+	// at most DefaultMaxConnects at a time.
+	DefaultConnectIdle = 5 * time.Minute
+	DefaultConnectMax  = time.Duration(fsproto.MaxConnectDuration) * time.Second
+	DefaultMaxConnects = 8
 )
 
 // Server serves the tenant sockets of all control rooms.
@@ -78,6 +85,11 @@ type Server struct {
 	ArchiveLimits ArchiveLimits
 	// Code serves the code route; nil means it answers 404 (ADR 0029).
 	Code CodeSource
+	// ConnectIdle, ConnectMax and MaxConnects bound the connect route; the
+	// defaults apply when they are zero.
+	ConnectIdle time.Duration
+	ConnectMax  time.Duration
+	MaxConnects int
 	// Now is the clock of the events route's rate limit; time.Now when nil.
 	Now func() time.Time
 
@@ -111,6 +123,27 @@ func (s *Server) readyTimeout() time.Duration {
 		return DefaultReadyTimeout
 	}
 	return s.ReadyTimeout
+}
+
+func (s *Server) connectIdle() time.Duration {
+	if s.ConnectIdle <= 0 {
+		return DefaultConnectIdle
+	}
+	return s.ConnectIdle
+}
+
+func (s *Server) connectMax() time.Duration {
+	if s.ConnectMax <= 0 {
+		return DefaultConnectMax
+	}
+	return s.ConnectMax
+}
+
+func (s *Server) maxConnects() int {
+	if s.MaxConnects <= 0 {
+		return DefaultMaxConnects
+	}
+	return s.MaxConnects
 }
 
 func (s *Server) maxExecs() int {

@@ -36,6 +36,7 @@ const (
 	routeStop    = "stop"
 	routeExec    = "exec"
 	routeArchive = "archive"
+	routeConnect = "connect"
 	routeCode    = "code"
 	routeEvents  = "events"
 	routeUnknown = "unknown"
@@ -117,6 +118,9 @@ type handler struct {
 	crUID     uint32
 	execs     atomic.Int32
 	codes     atomic.Int32
+	// connMu guards conns, the open connect streams per sandbox.
+	connMu sync.Mutex
+	conns  map[string]int
 	// evMu guards evLog, the events route's rate window and seen IDs.
 	evMu  sync.Mutex
 	evLog eventLog
@@ -135,6 +139,7 @@ type auditArgs struct {
 	Archive *archiveAudit  `json:"archive,omitempty"`
 	Branch  string         `json:"branch,omitempty"`
 	Events  *eventsAudit   `json:"events,omitempty"`
+	Connect *connectAudit  `json:"connect,omitempty"`
 }
 
 // reqCtx carries one request and makes sure its decision is audited
@@ -285,7 +290,7 @@ func parseRoute(method, path string) (route, id string, status int) {
 	case len(parts) == 3 && parts[0] == "sandboxes":
 		id = parts[1]
 		switch parts[2] {
-		case routeStart, routeStop, routeExec, routeArchive:
+		case routeStart, routeStop, routeExec, routeArchive, routeConnect:
 			return want(parts[2], http.MethodPost)
 		}
 	}
@@ -348,6 +353,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.exec(rc, id)
 	case routeArchive:
 		h.archive(rc, id)
+	case routeConnect:
+		h.connect(rc, id)
 	case routeCode:
 		h.code(rc, branch)
 	case routeEvents:

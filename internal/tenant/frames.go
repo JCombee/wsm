@@ -46,6 +46,7 @@ const (
 	ReasonProtocol = "protocol" // the client broke the protocol
 	ReasonGuard    = "guard"    // the server's guard ended an exec that outlived its deadline
 	ReasonError    = "error"    // the exec failed
+	ReasonIdle     = "idle"     // a connect stream saw no bytes for too long
 )
 
 // WriteFrame writes one frame.

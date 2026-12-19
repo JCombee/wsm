@@ -61,8 +61,11 @@ const (
 // Limits of the exec modes.
 const (
 	MaxExecTimeout = 4 * 60 * 60 // seconds
-	ExecKillAfter  = 10          // seconds between TERM and KILL at the deadline
-	MaxStopGrace   = 60          // seconds
+	// MaxConnectDuration is the longest "wsm-fs exec ... -- wsm-fs connect" may
+	// run (ADR 0035); every other command is held to MaxExecTimeout.
+	MaxConnectDuration = 24 * 60 * 60 // seconds
+	ExecKillAfter      = 10           // seconds between TERM and KILL at the deadline
+	MaxStopGrace       = 60           // seconds
 )
 
 // ExecPIDDir holds the PID files of execs inside a sandbox.

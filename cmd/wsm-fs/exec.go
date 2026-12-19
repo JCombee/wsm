@@ -53,13 +53,17 @@ func runExec(args []string, pidDir string, pio procIO, killAfter time.Duration) 
 	if err := checkPIDFile(pidFile, pidDir); err != nil {
 		return fail(fsproto.ExitSetupFailed, "%v", err)
 	}
-	timeout, err := parseSeconds(args[1], fsproto.MaxExecTimeout)
-	if err != nil {
-		return fail(fsproto.ExitSetupFailed, "timeout: %v", err)
-	}
 	argv := args[3:]
 	if argv[0] == "" {
 		return fail(fsproto.ExitSetupFailed, "empty command")
+	}
+	maxTimeout := fsproto.MaxExecTimeout
+	if len(argv) == 2 && argv[0] == fsproto.Binary && argv[1] == fsproto.OpConnect {
+		maxTimeout = fsproto.MaxConnectDuration
+	}
+	timeout, err := parseSeconds(args[1], maxTimeout)
+	if err != nil {
+		return fail(fsproto.ExitSetupFailed, "timeout: %v", err)
 	}
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
