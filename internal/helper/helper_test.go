@@ -26,6 +26,9 @@ type fakeOps struct {
 	calls []string
 	// build, when set, holds a build until it is closed.
 	build chan struct{}
+	// units and unitsErr answer ControlRoomStatus.
+	units    []UnitStatus
+	unitsErr error
 }
 
 func (f *fakeOps) record(s string) error {
@@ -67,6 +70,10 @@ func (f *fakeOps) EnsureControlRoomPod(_ context.Context, crUID, projectUID int,
 }
 func (f *fakeOps) StartControlRoom(_ context.Context, crUID int) error {
 	return f.record("start pod " + ControlRoomUserName(crUID))
+}
+func (f *fakeOps) ControlRoomStatus(_ context.Context, crUID int) ([]UnitStatus, error) {
+	f.record("status " + ControlRoomUserName(crUID))
+	return f.units, f.unitsErr
 }
 func (f *fakeOps) StopControlRoom(_ context.Context, crUID int) error {
 	return f.record("stop pod " + ControlRoomUserName(crUID))

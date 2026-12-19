@@ -57,6 +57,8 @@ const (
 	TypeStartControlRoom     = "start_control_room"
 	TypeStopControlRoom      = "stop_control_room"
 	TypeSetControlRoomEgress = "set_control_room_egress"
+	// TypeControlRoomStatus reads the state of the pod's units (ADR 0034).
+	TypeControlRoomStatus = "control_room_status"
 
 	// Control-room images (ADR 0023): a build as the build user, and the
 	// move of approved images to a control room's user.
@@ -115,6 +117,8 @@ type Response struct {
 	// images it built and pulled.
 	Image   string `json:"image,omitempty"`
 	S3Image string `json:"s3_image,omitempty"`
+	// Units answers TypeControlRoomStatus: one entry per fixed unit.
+	Units []UnitStatus `json:"units,omitempty"`
 }
 
 // CodeNotFound is the response code when the thing asked for does not
@@ -172,6 +176,7 @@ var typeFields = map[string][]string{
 	TypeStartControlRoom:      {fieldCRUID},
 	TypeStopControlRoom:       {fieldCRUID},
 	TypeSetControlRoomEgress:  {fieldCRUID, fieldEgress, fieldDNS},
+	TypeControlRoomStatus:     {fieldCRUID},
 
 	TypeBuildControlRoomImages:    nil,
 	TypeTransferControlRoomImages: {fieldCRUID, fieldImage, fieldS3Image},

@@ -49,6 +49,9 @@ type Ops interface {
 	// SetControlRoomEgress replaces the egress allowlist of control room
 	// crUID and its DNS switch (ADR 0025).
 	SetControlRoomEgress(ctx context.Context, crUID int, rules []netpolicy.EgressRule, dns bool) error
+	// ControlRoomStatus reads the state of the fixed units of the pod of
+	// control room crUID (ADR 0034).
+	ControlRoomStatus(ctx context.Context, crUID int) ([]UnitStatus, error)
 	// BuildControlRoomImages builds the control room image as the build
 	// user and pulls the object store image, and returns their IDs
 	// (ADR 0023).
@@ -227,6 +230,9 @@ func (s *Server) timeout(typ string) time.Duration {
 		}
 		return time.Hour
 	}
+	if typ == TypeControlRoomStatus {
+		return 20 * time.Second
+	}
 	if typ == TypePullServiceImage || typ == TypeEnsureServiceInstance ||
 		typ == TypeEnsureControlRoomPod || typ == TypeStopControlRoom {
 		if s.LongOpTimeout != 0 {
@@ -249,6 +255,18 @@ func imageOp(typ string) bool {
 func (s *Server) do(ctx context.Context, req Request) (Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout(req.Type))
 	defer cancel()
+	if req.Type == TypeControlRoomStatus {
+		// A read-only question: it does not wait for the long operations
+		// that hold mu, such as the first start of a pod.
+		if err := req.Validate(); err != nil {
+			return Response{}, err
+		}
+		units, err := s.Ops.ControlRoomStatus(ctx, *req.CRUID)
+		if err != nil {
+			return Response{}, err
+		}
+		return Response{Units: units}, nil
+	}
 	if imageOp(req.Type) {
 		s.imageMu.Lock()
 		defer s.imageMu.Unlock()

@@ -206,3 +206,19 @@ func (c *Client) SetControlRoomEgress(ctx context.Context, crUID int, rules []ne
 	}
 	return c.Do(ctx, Request{Type: TypeSetControlRoomEgress, CRUID: &crUID, Egress: &egress, DNS: &dns})
 }
+
+// ControlRoomStatus asks for the state of the fixed units of control room
+// crUID's pod. It checks the answer again: the same units in the same
+// order, each value valid.
+func (c *Client) ControlRoomStatus(ctx context.Context, crUID int) ([]UnitStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := c.call(ctx, Request{Type: TypeControlRoomStatus, CRUID: &crUID})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkUnitStatuses(resp.Units); err != nil {
+		return nil, fmt.Errorf("helper %s: %w", TypeControlRoomStatus, err)
+	}
+	return resp.Units, nil
+}

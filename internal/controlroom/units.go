@@ -378,3 +378,16 @@ func Units(c PodConfig) ([]Unit, error) {
 		{PaperclipContainer + ".container", pc.b.String()},
 	}, nil
 }
+
+// StatusUnits returns the user units of a control room's pod whose state
+// the status call reports (ADR 0034): the pod service and the four
+// containers, in this order.
+func StatusUnits() []string {
+	return []string{
+		PodService,
+		PostgresContainer + ".service",
+		S3Container + ".service",
+		InitContainer + ".service",
+		PaperclipContainer + ".service",
+	}
+}
