@@ -316,9 +316,23 @@ func TestControlRoomPod(t *testing.T) {
 		case target == "/run/wsm/tenant.sock", target == "/paperclip",
 			strings.HasPrefix(target, "/proc"), strings.HasPrefix(target, "/sys"), strings.HasPrefix(target, "/dev"),
 			target == "/", target == "/tmp", target == "/run", target == "/run/.containerenv", strings.HasPrefix(target, "/run/secrets"),
-			strings.HasPrefix(target, "/etc/"), target == "/var/tmp":
+			strings.HasPrefix(target, "/etc/"), target == "/var/tmp",
+			// The runner ingress's TLS material (ADR 0035), as Podman secrets.
+			target == "/opt/wsm-ingress/ca.pem", target == "/opt/wsm-ingress/cert.pem", target == "/opt/wsm-ingress/key.pem":
 		default:
 			t.Errorf("unexpected mount in Paperclip: %s", line)
+		}
+	}
+
+	// Runner ingress (ADR 0035): the CA, certificate and key arrive as
+	// Podman secrets owned by 1000 and the key is private; Node trusts the CA.
+	if out, err := pc("sh", "-c", `stat -c '%n %u %a' /opt/wsm-ingress/ca.pem /opt/wsm-ingress/cert.pem /opt/wsm-ingress/key.pem; echo "$NODE_EXTRA_CA_CERTS"; grep -c 'PRIVATE KEY' /opt/wsm-ingress/ca.pem /opt/wsm-ingress/cert.pem; grep -c 'BEGIN EC PRIVATE KEY\|BEGIN PRIVATE KEY' /opt/wsm-ingress/key.pem`); err != nil && !strings.Contains(out, "ca.pem:0") {
+		t.Errorf("runner ingress files: %v: %s", err, out)
+	} else {
+		for _, want := range []string{"/opt/wsm-ingress/ca.pem 1000 400", "/opt/wsm-ingress/cert.pem 1000 400", "/opt/wsm-ingress/key.pem 1000 400", "/opt/wsm-ingress/ca.pem\n", "ca.pem:0", "cert.pem:0", "1\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("runner ingress files: %q missing in %s", want, out)
+			}
 		}
 	}
 

@@ -96,6 +96,11 @@ type tenantReq struct {
 	Stdin  string           `json:"stdin,omitempty"`
 	// StopAfterMS sends a stop frame that long after the upgrade.
 	StopAfterMS int `json:"stop_after_ms,omitempty"`
+	// Connect upgrades to the connect protocol (ADR 0035), writes Send and
+	// reads for ReadMS milliseconds; what came back is Stdout.
+	Connect bool   `json:"connect,omitempty"`
+	Send    string `json:"send,omitempty"`
+	ReadMS  int    `json:"read_ms,omitempty"`
 }
 
 // tenantResp is what the probe saw.
@@ -155,6 +160,10 @@ func doTenant(req tenantReq) tenantResp {
 		hreq.Header.Set("Connection", "Upgrade")
 		hreq.Header.Set("Upgrade", tenant.Protocol)
 	}
+	if req.Connect {
+		hreq.Header.Set("Connection", "Upgrade")
+		hreq.Header.Set("Upgrade", tenant.ConnectProtocol)
+	}
 	if err := hreq.Write(conn); err != nil {
 		return tenantResp{Err: err.Error()}
 	}
@@ -175,6 +184,20 @@ func doTenant(req tenantReq) tenantResp {
 		} else {
 			out.Body = string(data)
 		}
+		return out
+	}
+	if req.Connect {
+		// Raw bytes: no frames after the 101.
+		if req.Send != "" {
+			if _, err := io.WriteString(conn, req.Send); err != nil {
+				out.Err = "write: " + err.Error()
+				return out
+			}
+		}
+		conn.SetDeadline(time.Now().Add(time.Duration(req.ReadMS) * time.Millisecond))
+		var got bytes.Buffer
+		io.Copy(&got, io.LimitReader(br, maxProbeOutput))
+		out.Stdout = got.String()
 		return out
 	}
 	var wmu sync.Mutex
@@ -552,6 +575,74 @@ func TestTenantExec(t *testing.T) {
 	wantStatus(t, "get after delete", a.call(ctx, t, "GET", "sandboxes/"+sb.ID, ""), http.StatusNotFound)
 	if _, ok, _ := findSandbox(ctx, a.project.slug, sb.ID); ok {
 		t.Errorf("sandbox %s still listed after delete", sb.ID)
+	}
+}
+
+// TestTenantConnect: the connect route (ADR 0035) pipes raw bytes to
+// 127.0.0.1:43127 in the control room's own sandbox, and nothing else.
+func TestTenantConnect(t *testing.T) {
+	ctx := ctxService(t)
+	f := tenants(t)
+	sb := f.a.create(ctx, t, "{}")
+	sbB := f.b.create(ctx, t, "{}")
+	path := "sandboxes/" + sb.ID + "/connect"
+	connect := func(id, send string) tenantResp {
+		t.Helper()
+		return tenantAs(ctx, t, f.a.user, tenantReq{Socket: f.a.socket, Method: "POST",
+			Path: tenant.Prefix + "sandboxes/" + id + "/connect", Connect: true, Send: send, ReadMS: 3000})
+	}
+
+	// Another project's sandbox, an owner sandbox and an unknown ID all
+	// answer 404, and nothing is left running in B's sandbox.
+	for _, id := range []string{sbB.ID, "towner00001", "tunknown000", "../" + sb.ID} {
+		if r := connect(id, "x"); r.Status != http.StatusNotFound && r.Status != http.StatusBadRequest {
+			t.Errorf("connect %s: %d %s %s", id, r.Status, r.Body, r.Err)
+		}
+	}
+	// No way to choose a port or a host: a query or a body is refused.
+	for _, p := range []string{path + "?port=22", path + "?host=10.0.0.1"} {
+		r := tenantAs(ctx, t, f.a.user, tenantReq{Socket: f.a.socket, Method: "POST", Path: tenant.Prefix + p, Connect: true, ReadMS: 1000})
+		if r.Status != http.StatusBadRequest {
+			t.Errorf("connect %s: %d, want 400", p, r.Status)
+		}
+	}
+	if r := tenantAs(ctx, t, f.a.user, tenantReq{Socket: f.a.socket, Method: "POST", Path: tenant.Prefix + path,
+		Body: `{"port":22}`, Connect: true, ReadMS: 1000}); r.Status != http.StatusBadRequest {
+		t.Errorf("connect with a body: %d, want 400", r.Status)
+	}
+	// A plain request without the upgrade is refused too.
+	wantStatus(t, "connect without an upgrade", f.a.call(ctx, t, "POST", path, ""), http.StatusBadRequest)
+
+	// Nothing listens on 43127 yet: the stream opens and ends at once.
+	if r := connect(sb.ID, "x"); r.Status != http.StatusSwitchingProtocols || r.Stdout != "" {
+		t.Errorf("connect without a listener: %d %q %s", r.Status, r.Stdout, r.Err)
+	}
+
+	// A listener on 43127 (and only there) answers through the route; the
+	// sandbox's other loopback ports stay out of reach.
+	done := make(chan tenantResp, 1)
+	go func() {
+		done <- f.a.exec(ctx, t, sb.ID, tenant.ExecSpec{TimeoutSeconds: 90, Argv: []string{"perl", "-MIO::Socket::INET", "-e",
+			`$s=IO::Socket::INET->new(Listen=>1,LocalAddr=>"127.0.0.1:43127",ReuseAddr=>1) or die $!; $c=$s->accept; $c->autoflush(1); while(sysread($c,$b,4096)){syswrite($c,uc $b)}`}}, "", 0)
+	}()
+	var got tenantResp
+	for i := 0; i < 20; i++ {
+		got = connect(sb.ID, "hello ingress")
+		if strings.Contains(got.Stdout, "HELLO INGRESS") {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if got.Status != http.StatusSwitchingProtocols || got.Stdout != "HELLO INGRESS" {
+		t.Errorf("connect through the route: %d %q %s", got.Status, got.Stdout, got.Err)
+	}
+	select {
+	case r := <-done:
+		if r.Exit == nil || r.Exit.Code == nil || *r.Exit.Code != 0 {
+			t.Errorf("listener in the sandbox: %+v %s %s", r.Exit, r.Stderr, r.Err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("the listener did not end after its connection")
 	}
 }
 
