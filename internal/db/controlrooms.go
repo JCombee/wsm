@@ -314,6 +314,24 @@ func (s *Store) SetControlRoomSecrets(ctx context.Context, projectID string, sea
 	return nil
 }
 
+// ReplaceControlRoomSecrets swaps a control room's sealed secrets for new
+// ones, only while they are still the old ones (a start renews the runner
+// ingress certificate, ADR 0035). It returns ErrConflict when they changed
+// in between.
+func (s *Store) ReplaceControlRoomSecrets(ctx context.Context, projectID string, old, sealed []byte) error {
+	if len(old) == 0 || len(sealed) == 0 {
+		return fmt.Errorf("replace secrets of control room %s: %w: nothing to replace", projectID, ErrInvalid)
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE control_rooms SET secrets_enc = ? WHERE project_id = ? AND secrets_enc = ?`, sealed, projectID, old)
+	if err != nil {
+		return fmt.Errorf("replace secrets of control room %s: %w", projectID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("replace secrets of control room %s: %w: they changed", projectID, ErrConflict)
+	}
+	return nil
+}
+
 // ControlRoomSecrets returns the sealed secrets of a project's control
 // room, or nil when it has none yet.
 func (s *Store) ControlRoomSecrets(ctx context.Context, projectID string) ([]byte, error) {

@@ -468,6 +468,9 @@ func (m *Manager) startPod(ctx context.Context, p db.Project, cr db.ControlRoom)
 			return err
 		}
 	}
+	if s, err = m.ensureIngress(ctx, p, s); err != nil {
+		return err
+	}
 	if err := m.ControlRoomPods.SetControlRoomEgress(ctx, cr.LinuxUID, cr.Egress, cr.EgressDNS); err != nil {
 		return err
 	}
@@ -482,6 +485,35 @@ func (m *Manager) startPod(ctx context.Context, p db.Project, cr db.ControlRoom)
 	}
 	m.logf("project %s: control room pod started", p.Slug)
 	return nil
+}
+
+// ensureIngress makes the runner ingress material (ADR 0035) when the
+// control room has none yet, or renews it when its certificate has less than
+// 30 days left. A new certificate comes with a new CA: the old CA's key was
+// never kept. The caller holds m.mu, and the new material takes effect when
+// the pod starts.
+func (m *Manager) ensureIngress(ctx context.Context, p db.Project, s controlroom.Secrets) (controlroom.Secrets, error) {
+	if !s.Ingress().NeedsRenewal(time.Now()) {
+		return s, nil
+	}
+	old, err := m.Store.ControlRoomSecrets(ctx, p.ID)
+	if err != nil {
+		return s, err
+	}
+	in, err := controlroom.NewIngress(time.Now())
+	if err != nil {
+		return s, err
+	}
+	s = s.WithIngress(in)
+	sealed, err := s.Seal(m.Secrets, p.ID)
+	if err != nil {
+		return s, err
+	}
+	if err := m.Store.ReplaceControlRoomSecrets(ctx, p.ID, old, sealed); err != nil {
+		return s, err
+	}
+	m.logf("project %s: control room ingress certificate made", p.Slug)
+	return s, nil
 }
 
 // StopControlRoom stops the pod of a project's control room; wsm no longer

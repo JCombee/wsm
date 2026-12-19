@@ -279,6 +279,9 @@ func (o *SystemOps) EnsureControlRoomPod(ctx context.Context, crUID, projectUID 
 	if err := secrets.Validate(); err != nil {
 		return err
 	}
+	if err := secrets.RequireIngress(); err != nil {
+		return err
+	}
 	units, err := ControlRoomUnits(crUID, projectUID, image, s3Image, hosts)
 	if err != nil {
 		return err

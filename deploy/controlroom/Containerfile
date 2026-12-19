@@ -143,7 +143,10 @@ COPY deploy/controlroom/postgres.sh deploy/controlroom/init.mjs /opt/wsm-cr/
 # a volume takes that owner on first use. A bundle may hold no symlinks
 # (npm's .bin links go), and the digest covers the file modes, so it is
 # computed last.
+# /opt/wsm-ingress is only the mount point of the runner ingress secrets
+# (ADR 0035): wsm mounts ca.pem, cert.pem and key.pem there at start.
 RUN install -d -o 1000 -g 1000 -m 0700 /paperclip /pgdata \
+ && install -d -o 0 -g 0 -m 0555 /opt/wsm-ingress \
  && chmod 0555 /opt/wsm-cr/postgres.sh && chmod 0444 /opt/wsm-cr/init.mjs \
  && find /opt/wsm-plugins -type l -delete \
  && chmod -R a-w /opt/wsm-plugins/distribution/wsm /opt/wsm-cr \

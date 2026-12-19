@@ -224,6 +224,12 @@ func (u *unit) secret(name, target string) {
 	u.line("Secret=%s,type=env,target=%s", name, target)
 }
 
+// secretFile mounts a Podman secret as a read-only file owned by the
+// container's user.
+func (u *unit) secretFile(name, target string) {
+	u.line("Secret=%s,type=mount,target=%s,uid=1000,gid=1000,mode=0400", name, target)
+}
+
 func (u *unit) env(pairs ...string) {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		u.line("Environment=%s=%s", pairs[i], pairs[i+1])
@@ -352,6 +358,13 @@ func Units(c PodConfig) ([]Unit, error) {
 	pc.secret(SecretS3Secret, "AWS_SECRET_ACCESS_KEY")
 	pc.secret(SecretTenantToken, "PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN")
 	pc.secret(SecretAuthSecret, "BETTER_AUTH_SECRET")
+	// The runner ingress (ADR 0035): the plugin worker reads the leaf and its
+	// key from these fixed paths, and Paperclip's server, which dials the
+	// ingress, trusts the control room's own CA.
+	pc.secretFile(SecretIngressCA, IngressCAFile)
+	pc.secretFile(SecretIngressCert, IngressCertFile)
+	pc.secretFile(SecretIngressKey, IngressKeyFile)
+	pc.env("NODE_EXTRA_CA_CERTS", IngressCAFile)
 	pc.env(
 		"PAPERCLIP_DEPLOYMENT_MODE", "authenticated",
 		"PAPERCLIP_DEPLOYMENT_EXPOSURE", "public",

@@ -162,6 +162,13 @@ func TestUnitsHoldNoSecret(t *testing.T) {
 		}
 		for _, line := range keys(u.Content, "Secret") {
 			name, rest, _ := strings.Cut(line, ",")
+			// The ingress material is mounted as files at fixed paths.
+			if strings.HasPrefix(name, "wsm-cr-ingress-") {
+				if !known[name] || !strings.HasPrefix(rest, "type=mount,target="+IngressDir+"/") || !strings.HasSuffix(rest, ",uid=1000,gid=1000,mode=0400") {
+					t.Errorf("%s: Secret=%s is not a known ingress file", u.Name, line)
+				}
+				continue
+			}
 			if !known[name] || !strings.HasPrefix(rest, "type=env,target=") {
 				t.Errorf("%s: Secret=%s is not a known env secret", u.Name, line)
 			}
@@ -288,6 +295,37 @@ func TestPodHosts(t *testing.T) {
 		}
 		if err := (PodHosts{Hook: bad}).Validate(); err == nil {
 			t.Errorf("hook %q accepted", bad)
+		}
+	}
+}
+
+// The runner ingress (ADR 0035): Paperclip's container gets the three files
+// and trusts the CA; no other container does.
+func TestUnitsRunnerIngress(t *testing.T) {
+	units, err := Units(testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range units {
+		got := 0
+		for _, line := range keys(u.Content, "Secret") {
+			if strings.HasPrefix(line, "wsm-cr-ingress-") {
+				got++
+			}
+		}
+		wantPC := u.Name == PaperclipContainer+".container"
+		if (got == 3) != wantPC || (!wantPC && got != 0) {
+			t.Errorf("%s has %d ingress secrets", u.Name, got)
+		}
+		env := keys(u.Content, "Environment")
+		has := slices.Contains(env, "NODE_EXTRA_CA_CERTS="+IngressCAFile)
+		if has != wantPC {
+			t.Errorf("%s: NODE_EXTRA_CA_CERTS set = %v", u.Name, has)
+		}
+	}
+	for _, f := range []string{IngressCAFile, IngressCertFile, IngressKeyFile} {
+		if !strings.HasPrefix(f, IngressDir+"/") {
+			t.Errorf("%s is outside %s", f, IngressDir)
 		}
 	}
 }

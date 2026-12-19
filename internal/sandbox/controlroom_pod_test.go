@@ -403,3 +403,83 @@ func TestControlRoomBoard(t *testing.T) {
 		t.Errorf("provision of a board that is not ready: err = %v, want ErrState", err)
 	}
 }
+
+// startWithSecrets creates a control room whose stored secrets are s, starts
+// it, and returns what the pod got and what is stored afterwards.
+func startWithSecrets(t *testing.T, s controlroom.Secrets) (handed, stored controlroom.Secrets) {
+	t.Helper()
+	ctx := context.Background()
+	m, _, _ := newManager(t)
+	pods := &fakePods{}
+	m.ControlRoomUsers, m.Tenants, m.ControlRoomPods = &fakeCRUsers{}, &fakeTenants{}, pods
+	p := newProjectFor(t, m)
+	if _, err := m.CreateControlRoom(ctx, "app", crName); err != nil {
+		t.Fatal(err)
+	}
+	old, err := m.Store.ControlRoomSecrets(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := s.Seal(m.Secrets, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Store.ReplaceControlRoomSecrets(ctx, p.ID, old, sealed); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetControlRoomImages(ctx, "app", strings.Repeat("a", 64), strings.Repeat("b", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartControlRoom(ctx, "app"); err != nil {
+		t.Fatal(err)
+	}
+	stored, ok, err := m.ControlRoomSecrets(ctx, p.ID)
+	if err != nil || !ok {
+		t.Fatalf("stored secrets: ok %v err %v", ok, err)
+	}
+	return pods.secrets, stored
+}
+
+// Secrets sealed before the runner ingress get their TLS material at the
+// next start, and the pod receives it (ADR 0035).
+func TestControlRoomStartMakesRunnerIngress(t *testing.T) {
+	s, err := controlroom.NewSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := s.WithIngress(controlroom.Ingress{})
+	handed, stored := startWithSecrets(t, old)
+	if handed.Ingress().Empty() || handed != stored {
+		t.Fatalf("the pod got ingress %v, stored equal %v", !handed.Ingress().Empty(), handed == stored)
+	}
+	if err := handed.Ingress().Validate(); err != nil {
+		t.Error(err)
+	}
+	if handed.DBPassword != s.DBPassword || handed.TenantToken != s.TenantToken {
+		t.Error("the other secrets changed")
+	}
+}
+
+// A certificate with less than 30 days left is renewed at a start, with a new
+// CA; a fresh one is left alone.
+func TestControlRoomStartRenewsRunnerIngress(t *testing.T) {
+	s, err := controlroom.NewSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	soon, err := controlroom.NewIngress(time.Now().Add(-(controlroom.IngressCertValidity - 10*24*time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = s.WithIngress(soon)
+	handed, stored := startWithSecrets(t, s)
+	if handed != stored || handed.IngressCert == soon.CertPEM || handed.IngressCA == soon.CAPEM || handed.Ingress().NeedsRenewal(time.Now()) {
+		t.Errorf("the certificate with 10 days left was not renewed")
+	}
+
+	fresh, _ := controlroom.NewSecrets()
+	handed, stored = startWithSecrets(t, fresh)
+	if handed != fresh || stored != fresh {
+		t.Error("fresh ingress material was replaced")
+	}
+}

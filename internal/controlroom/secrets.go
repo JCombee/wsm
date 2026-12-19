@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/JCombee/wsm/internal/secret"
 )
@@ -38,6 +39,23 @@ type Secrets struct {
 	TenantToken string `json:"tenant_token"`
 	// AuthSecret signs Paperclip's sessions (BETTER_AUTH_SECRET).
 	AuthSecret string `json:"auth_secret"`
+	// IngressCA, IngressCert and IngressKey are the TLS material of the
+	// runner ingress (ADR 0035). Secrets sealed before it have none; a start
+	// makes it (see Ingress).
+	IngressCA   string `json:"ingress_ca,omitempty"`
+	IngressCert string `json:"ingress_cert,omitempty"`
+	IngressKey  string `json:"ingress_key,omitempty"`
+}
+
+// Ingress returns the runner ingress material.
+func (s Secrets) Ingress() Ingress {
+	return Ingress{CAPEM: s.IngressCA, CertPEM: s.IngressCert, KeyPEM: s.IngressKey}
+}
+
+// WithIngress returns s with the runner ingress material set.
+func (s Secrets) WithIngress(in Ingress) Secrets {
+	s.IngressCA, s.IngressCert, s.IngressKey = in.CAPEM, in.CertPEM, in.KeyPEM
+	return s
 }
 
 var (
@@ -66,6 +84,11 @@ func NewSecrets() (Secrets, error) {
 		TenantToken: hex.EncodeToString(randomBytes(32)),
 		AuthSecret:  hex.EncodeToString(randomBytes(32)),
 	}
+	in, err := NewIngress(time.Now())
+	if err != nil {
+		return Secrets{}, err
+	}
+	s = s.WithIngress(in)
 	return s, s.Validate()
 }
 
@@ -88,6 +111,12 @@ func (s Secrets) Validate() error {
 			return fmt.Errorf("controlroom: secret %s has the wrong format", c.name)
 		}
 	}
+	// Secrets from before the ingress have none; a partial set is wrong.
+	if in := s.Ingress(); !in.Empty() {
+		if err := in.Validate(); err != nil {
+			return err
+		}
+	}
 	seen := make(map[string]bool, len(checks))
 	for _, v := range s.Values() {
 		if seen[v] {
@@ -108,7 +137,21 @@ func validMasterKey(k string) bool {
 // DATABASE_URL holds DBPassword, so a filter that looks for substrings
 // catches the URL too.
 func (s Secrets) Values() []string {
-	return []string{s.DBPassword, s.MasterKey, s.S3KeyID, s.S3Secret, s.TenantToken, s.AuthSecret}
+	v := []string{s.DBPassword, s.MasterKey, s.S3KeyID, s.S3Secret, s.TenantToken, s.AuthSecret}
+	if s.IngressKey != "" {
+		// The private key only: the CA and the certificate are public.
+		v = append(v, s.IngressKey)
+	}
+	return v
+}
+
+// RequireIngress fails when the secrets have no ingress material: the pod's
+// units mount it.
+func (s Secrets) RequireIngress() error {
+	if s.Ingress().Empty() {
+		return errors.New("controlroom: the secrets have no runner ingress material yet")
+	}
+	return nil
 }
 
 // DatabaseURL is the URL Paperclip connects to: the pod's PostgreSQL on
@@ -127,6 +170,10 @@ const (
 	SecretS3Secret    = "wsm-cr-s3-secret"
 	SecretTenantToken = "wsm-cr-tenant-token"
 	SecretAuthSecret  = "wsm-cr-auth-secret"
+	// The runner ingress files (ADR 0035), mounted as files, not env.
+	SecretIngressCA   = "wsm-cr-ingress-ca"
+	SecretIngressCert = "wsm-cr-ingress-cert"
+	SecretIngressKey  = "wsm-cr-ingress-key"
 )
 
 // PodmanSecret is one Podman secret of the control room's user. wsm-helper
@@ -138,7 +185,7 @@ type PodmanSecret struct {
 
 // PodmanSecrets returns the Podman secrets the units use, in a fixed order.
 func (s Secrets) PodmanSecrets() []PodmanSecret {
-	return []PodmanSecret{
+	out := []PodmanSecret{
 		{SecretDBPassword, s.DBPassword},
 		{SecretDatabaseURL, s.DatabaseURL()},
 		{SecretMasterKey, s.MasterKey},
@@ -147,6 +194,11 @@ func (s Secrets) PodmanSecrets() []PodmanSecret {
 		{SecretTenantToken, s.TenantToken},
 		{SecretAuthSecret, s.AuthSecret},
 	}
+	if !s.Ingress().Empty() {
+		out = append(out, PodmanSecret{SecretIngressCA, s.IngressCA},
+			PodmanSecret{SecretIngressCert, s.IngressCert}, PodmanSecret{SecretIngressKey, s.IngressKey})
+	}
+	return out
 }
 
 // sealAD binds sealed secrets to one control room. The prefix keeps them

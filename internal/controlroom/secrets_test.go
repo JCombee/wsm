@@ -31,7 +31,7 @@ func TestNewSecrets(t *testing.T) {
 	if a == b {
 		t.Fatal("two sets of secrets are equal")
 	}
-	minLen := map[string]int{"db_password": 32, "master_key": 44, "s3_key_id": 21, "s3_secret": 40, "tenant_token": 64, "auth_secret": 64}
+	minLen := map[string]int{"db_password": 32, "master_key": 44, "s3_key_id": 21, "s3_secret": 40, "tenant_token": 64, "auth_secret": 64, "ingress_ca": 200, "ingress_cert": 200, "ingress_key": 150}
 	var m map[string]string
 	raw, _ := json.Marshal(a)
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -150,7 +150,9 @@ func TestPodmanSecrets(t *testing.T) {
 			t.Errorf("secret name %q is not unique or lacks the prefix", p.Name)
 		}
 		seen[p.Name] = true
-		if p.Value == "" || strings.ContainsAny(p.Value, "\n\r\x00") {
+		// The ingress files are PEM, so they span lines.
+		multi := strings.HasPrefix(p.Name, "wsm-cr-ingress-")
+		if p.Value == "" || strings.ContainsAny(p.Value, "\r\x00") || (!multi && strings.Contains(p.Value, "\n")) {
 			t.Errorf("secret %s has an unusable value", p.Name)
 		}
 	}
@@ -166,5 +168,44 @@ func TestPodmanSecrets(t *testing.T) {
 	}
 	if !values[s.DatabaseURL()] {
 		t.Error("the database URL is not among the Podman secrets")
+	}
+}
+
+// Secrets sealed before the runner ingress have none: they still open and
+// validate, send no ingress Podman secrets, and RequireIngress says so.
+func TestSecretsWithoutIngress(t *testing.T) {
+	s, err := NewSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := s.WithIngress(Ingress{})
+	if err := old.Validate(); err != nil {
+		t.Fatalf("old secrets do not validate: %v", err)
+	}
+	if err := old.RequireIngress(); err == nil {
+		t.Error("RequireIngress accepted secrets without ingress")
+	}
+	for _, p := range old.PodmanSecrets() {
+		if strings.Contains(p.Name, "ingress") {
+			t.Errorf("podman secret %s for secrets without ingress", p.Name)
+		}
+	}
+	if len(old.Values()) != len(s.Values())-1 {
+		t.Errorf("values %d vs %d: only the ingress key is a secret value", len(old.Values()), len(s.Values()))
+	}
+	if err := s.RequireIngress(); err != nil {
+		t.Error(err)
+	}
+	// A partial set is refused.
+	part := old
+	part.IngressCA = s.IngressCA
+	if err := part.Validate(); err == nil {
+		t.Error("a partial ingress validated")
+	}
+	// Only the private key is a secret value; the CA and the certificate are public.
+	for _, v := range s.Values() {
+		if v == s.IngressCA || v == s.IngressCert {
+			t.Error("a public certificate is among the secret values")
+		}
 	}
 }

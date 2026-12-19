@@ -22,6 +22,10 @@ Secret=wsm-cr-s3-key-id,type=env,target=AWS_ACCESS_KEY_ID
 Secret=wsm-cr-s3-secret,type=env,target=AWS_SECRET_ACCESS_KEY
 Secret=wsm-cr-tenant-token,type=env,target=PAPERCLIP_CLOUD_TENANT_SERVER_TOKEN
 Secret=wsm-cr-auth-secret,type=env,target=BETTER_AUTH_SECRET
+Secret=wsm-cr-ingress-ca,type=mount,target=/opt/wsm-ingress/ca.pem,uid=1000,gid=1000,mode=0400
+Secret=wsm-cr-ingress-cert,type=mount,target=/opt/wsm-ingress/cert.pem,uid=1000,gid=1000,mode=0400
+Secret=wsm-cr-ingress-key,type=mount,target=/opt/wsm-ingress/key.pem,uid=1000,gid=1000,mode=0400
+Environment=NODE_EXTRA_CA_CERTS=/opt/wsm-ingress/ca.pem
 Environment=PAPERCLIP_DEPLOYMENT_MODE=authenticated
 Environment=PAPERCLIP_DEPLOYMENT_EXPOSURE=public
 Environment=PAPERCLIP_AUTH_DISABLE_SIGN_UP=true
