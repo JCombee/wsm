@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { get, post, put, del, enc, sandboxPath, type Project, type Sandbox, type Block, type Service } from '../api'
+import { get, post, put, del, enc, sandboxPath, withStepUp, csrfToken, type Project, type Sandbox, type Block, type Service } from '../api'
+import { stepUp } from '../webauthn'
 import { navigate } from '../router'
 
 const projects = ref<Project[]>([])
@@ -64,6 +65,17 @@ function blockForm(slug: string) {
   return (newBlock[slug] ??= { block: '', tags: '', profile: '' })
 }
 const keys = reactive<Record<string, string>>({})
+
+// recreate makes the sandbox's pod and container again from the project as it
+// is now; it needs a passkey step-up for this sandbox (ADR 0034).
+function recreate(p: Project, s: Sandbox) {
+  const msg = `Recreate sandbox ${s.slug}? Running processes in it stop and its MCP token is replaced. Code, home and service access stay.`
+  if (!window.confirm(msg)) return
+  return run(`recreate ${s.slug}`, async () => {
+    const token = await stepUp(`recreate:${s.id}`, csrfToken())
+    await withStepUp('POST', sandboxPath(p.slug, s.slug) + '/recreate', token)
+  })
+}
 const ask = (msg: string) => window.confirm(msg)
 
 function sandboxesOf(slug: string) {
@@ -123,12 +135,18 @@ function gib(n: number) {
       <tbody>
         <tr v-for="s in sandboxesOf(p.slug)" :key="s.id">
           <td><a @click="navigate(`/p/${enc(p.slug)}/s/${enc(s.slug)}`)">{{ s.slug }}</a></td>
-          <td :class="`status-${s.status}`">{{ s.status }}</td>
+          <td :class="`status-${s.status}`">
+            {{ s.status }}
+            <span v-if="s.drift" class="status-failed" title="The sandbox runs from an older state of its project">
+              · drift: {{ (s.drift_reasons ?? []).join(', ') }}
+            </span>
+          </td>
           <td class="mono">{{ s.branch }}</td>
           <td><a v-if="s.preview_url" :href="s.preview_url" target="_blank" rel="noopener noreferrer">{{ s.preview_url }}</a></td>
           <td class="row">
             <button v-if="s.status !== 'running'" :disabled="!!busy" @click="run(`start ${s.slug}`, () => post(sandboxPath(p.slug, s.slug) + '/start'))">Start</button>
             <button v-else :disabled="!!busy" @click="run(`stop ${s.slug}`, () => post(sandboxPath(p.slug, s.slug) + '/stop'))">Stop</button>
+            <button v-if="s.drift" :disabled="!!busy" @click="recreate(p, s)">Recreate</button>
             <button class="danger" :disabled="!!busy" @click="ask(`Delete sandbox ${s.slug}?`) && run(`delete ${s.slug}`, () => del(sandboxPath(p.slug, s.slug)))">Delete</button>
           </td>
         </tr>

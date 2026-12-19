@@ -49,7 +49,8 @@ is lost. Later passkeys can be added the same way.
 ## 5. Previews
 
 Give a project the port its app listens on: `wsm project create ...
---app-port 3000`. It can only be set when the project is created. Every sandbox created afterwards publishes that port on
+--app-port 3000`, or `app_port` in the [project config](./reference/project-config)
+later. Every sandbox created afterwards publishes that port on
 `127.0.0.1`, and gets `WSM_PREVIEW_URL`
 (`https://<sandbox>--<project>.<preview domain>/`). The app must listen on
 `0.0.0.0`. Opening the preview sends the browser once through the dashboard,
@@ -64,3 +65,25 @@ The dashboard reads and writes files through `wsm-fs`, mounted read-only at
 `/opt/wsm/bin` in every sandbox created after this release. Files up to
 512 KiB of UTF-8 text can be edited; a directory shows up to 2000 entries.
 Sandboxes created before need to be created again for file access.
+
+## 7. Project config
+
+The **Config** button on a project opens its whole ceiling as one YAML
+document in the editor ([ADR 0034](./adr/0034-project-config-yaml); the fields
+are in the [reference](./reference/project-config)). **Compare** is a dry
+run: it lists the changes per field and changes nothing. **Apply** asks for
+a passkey step-up for exactly this text, then applies it; an invalid
+document is refused with one error per line. The page keeps the revision it
+was loaded with, so applying on top of someone else's change is refused:
+reload and try again. The Config page never renders the text as HTML.
+
+## 8. Drift and recreate
+
+A sandbox keeps the image, limits and app port it was made with. When the
+project changes (a new image, other limits, another app port), the sandbox
+shows `drift` and the reasons (`image`, `limits`, `app_port`, `env`, `spec`,
+or `unknown` for a sandbox from before drift was recorded). **Recreate**
+makes its pod and container again from the project as it is now, after a
+confirmation and a passkey step-up for that sandbox. Processes in the
+sandbox stop and its MCP token is replaced; the code, the home volume and the
+service accounts stay, and a sandbox that ran starts again.

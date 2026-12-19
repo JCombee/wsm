@@ -142,6 +142,10 @@ export interface Sandbox {
   pod: string
   branch?: string
   preview_url?: string
+  // drift says the sandbox runs from an older state of its project; the
+  // reasons are image, limits, app_port, env, spec or unknown (ADR 0034).
+  drift: boolean
+  drift_reasons?: string[]
   created_at: string
 }
 

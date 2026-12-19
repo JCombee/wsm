@@ -28,10 +28,17 @@ A project's ceiling was spread over several routes: `POST /v1/projects` set the 
 11. **No build.** Changing the image or the Containerfile starts no build or pull; the overview shows that the image is missing, and `wsm project image` stays the action.
 12. **CLI:** `wsm project config get <project>` and `wsm project config apply <project> -f <file|-> [--dry-run] [--revision R]`. Without `--revision` the CLI reads the current one itself: the CLI is the owner.
 
+### Drift and recreate
+
+13. **What a sandbox is made from is recorded.** Migration 00016 adds `sandboxes.spec_hash`, `spec_parts` (a JSON object with one hash per part: image ID, effective limits, app port, environment without the token, and the rest of the pod and container spec) and `image_id`. They are set when the sandbox is created and when it is recreated. The MCP token and the host port number are not part of it.
+14. **Drift** is the difference between the stored parts and the parts of a sandbox made now from the project and the image in the project user's storage. The API gives `drift` and `drift_reasons` (`image`, `limits`, `app_port`, `env`, `spec`). A missing image is drift `image`. A sandbox without a record (from before the migration) shows `unknown`. When Podman cannot be asked for the image, the answer carries no drift information rather than a wrong one. The effective limits of a sandbox never exceed the project's; a sandbox with its own limit above a lowered project limit drifts and gets the minimum when recreated.
+15. **Recreate** (`POST .../sandboxes/{s}/recreate`, `wsm sandbox recreate`) stops the pod, removes pod and container (not the volumes), stores the hash of a new MCP token before the new container exists (so the old token stops working at once), hands out or frees a host port when the app port went from 0 to above 0 or back, makes pod and container again and starts the pod if it ran. The seed is not repeated. Grants hang on the sandbox ID, not on the pod, so service access stays. When a step fails the sandbox is `failed` with its volumes and grants intact, and a new recreate continues. The dashboard needs step-up with the scope `recreate:<sandbox id>`. The audit event is `sandbox.recreate`, without tokens. The tenant API has no recreate (a follow-up).
+
 ## Consequences
 
 - One reviewable text for the whole ceiling, usable from the dashboard (Monaco) and the CLI, with a revision that stops lost updates.
 - The old routes keep working. They and the document use the same validators, so they cannot drift apart.
 - A partial failure leaves the project between two states, but the error says which, and applying again completes it; every step is idempotent.
 - Lowering a limit does not touch sandboxes that run: they show drift (see the drift section).
+- Recreate stops running processes; the dashboard says so before it asks for the passkey. If the project's image is gone, recreate pulls or builds it first, as a create does.
 - The document grows with the ceiling; a new part of the ceiling needs a field here, in `docs/reference/project-config.md` and in the diff.
