@@ -19,8 +19,9 @@ key for the repository. It does not get the image yet: the first
 `wsm sandbox create` builds or pulls it, so that step can take a while.
 
 Without `--cpus`, `--memory` and `--pids` a sandbox gets 2 CPUs, 2 GiB of
-memory and 1024 processes. These settings, the image source and the app
-port are fixed once the project exists; there is no command to change them.
+memory and 1024 processes. You change these settings, the image source, the
+app port and the repository later with `wsm project config` or in the
+dashboard: see the [project config reference](../reference/project-config).
 
 ## 2. Add the deploy key
 

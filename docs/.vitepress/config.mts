@@ -55,6 +55,7 @@ export default defineConfig({
           items: [
             { text: 'CLI', link: '/reference/cli' },
             { text: 'Configuration', link: '/reference/config' },
+            { text: 'Project config', link: '/reference/project-config' },
             { text: 'MCP tools', link: '/reference/mcp' },
           ],
         },

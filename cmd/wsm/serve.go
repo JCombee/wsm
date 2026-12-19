@@ -29,6 +29,7 @@ import (
 	"github.com/JCombee/wsm/internal/netpolicy"
 	"github.com/JCombee/wsm/internal/podman"
 	"github.com/JCombee/wsm/internal/preview"
+	"github.com/JCombee/wsm/internal/projectconfig"
 	"github.com/JCombee/wsm/internal/sandbox"
 	"github.com/JCombee/wsm/internal/sdsocket"
 	"github.com/JCombee/wsm/internal/secret"
@@ -277,6 +278,7 @@ func runServe(e env) error {
 
 	apiServer := &api.Server{Manager: mgr, Broker: brk, UserName: helper.UserName, Audit: auditLog,
 		ControlRoomUserName: helper.ControlRoomUserName, Tenants: tenantSrv, Custody: custodySvc, Logf: logger.Printf,
+		Config:  &projectconfig.Service{Manager: mgr, Broker: brk, Custody: custodySvc},
 		Version: version}
 	if cfg.dashHost != "" {
 		apiServer.Host = api.HostInfo{DashboardHost: cfg.dashHost, PreviewDomain: cfg.previewDomain,

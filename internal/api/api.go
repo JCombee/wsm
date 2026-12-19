@@ -19,6 +19,7 @@ import (
 	"github.com/JCombee/wsm/internal/broker"
 	"github.com/JCombee/wsm/internal/custody"
 	"github.com/JCombee/wsm/internal/db"
+	"github.com/JCombee/wsm/internal/projectconfig"
 	"github.com/JCombee/wsm/internal/sandbox"
 	"github.com/JCombee/wsm/internal/terminal"
 )
@@ -133,6 +134,9 @@ type Server struct {
 	// Custody serves git custody: push requests and their review (ADR
 	// 0029); nil disables those routes.
 	Custody *custody.Service
+	// Config reads and applies a project's config document (ADR 0034); nil
+	// disables those routes.
+	Config *projectconfig.Service
 	// Audit is read by GET /v1/audit; nil disables it.
 	Audit *audit.Log
 	// Enroll creates a one-time passkey registration link; nil disables
@@ -170,6 +174,10 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("POST /v1/projects", s.createProject)
 	mux.HandleFunc("PATCH /v1/projects/{project}", s.updateProject)
 	mux.HandleFunc("DELETE /v1/projects/{project}", s.deleteProject)
+	mux.HandleFunc("GET /v1/projects/{project}/config", s.getConfig)
+	mux.HandleFunc("PUT /v1/projects/{project}/config", func(w http.ResponseWriter, r *http.Request) {
+		s.putConfig(w, r, origin)
+	})
 	mux.HandleFunc("GET /v1/controlrooms", s.listControlRooms)
 	mux.HandleFunc("POST /v1/controlrooms/build", s.buildControlRoomImages)
 	mux.HandleFunc("POST /v1/projects/{project}/controlroom", s.createControlRoom)

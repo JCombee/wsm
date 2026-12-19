@@ -127,6 +127,68 @@ func (c *Client) SetMaxSandboxes(ctx context.Context, project string, n int) (Pr
 	return out, err
 }
 
+// ProjectConfig returns a project's config document as YAML and its
+// revision.
+func (c *Client) ProjectConfig(ctx context.Context, project string) (yaml []byte, revision string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://wsm"+configPath(project), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	data, h, err := c.doRaw(req)
+	return data, h.Get("X-Config-Revision"), err
+}
+
+// ApplyProjectConfig applies a config document. A non-empty revision is
+// the one the document is based on; with dryRun nothing changes.
+func (c *Client) ApplyProjectConfig(ctx context.Context, project string, yaml []byte, revision string, dryRun bool) (ConfigApplied, error) {
+	path := configPath(project)
+	if dryRun {
+		path += "?dry_run=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://wsm"+path, bytes.NewReader(yaml))
+	if err != nil {
+		return ConfigApplied{}, err
+	}
+	req.Header.Set("Content-Type", "text/yaml; charset=utf-8")
+	if revision != "" {
+		req.Header.Set("If-Match", revision)
+	}
+	var out ConfigApplied
+	data, _, err := c.doRaw(req)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, fmt.Errorf("decode response: %w", err)
+	}
+	return out, nil
+}
+
+// doRaw sends req and returns the body and headers of a successful
+// answer; an error answer becomes the error its JSON carries.
+func (c *Client) doRaw(req *http.Request) ([]byte, http.Header, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(data) > maxResponseBody {
+		return nil, nil, fmt.Errorf("response exceeds %d bytes", maxResponseBody)
+	}
+	if resp.StatusCode >= 300 {
+		var e Error
+		if json.Unmarshal(data, &e) == nil && e.Error != "" {
+			return nil, nil, fmt.Errorf("%s", e.Error)
+		}
+		return nil, nil, fmt.Errorf("%s %s: %s", req.Method, req.URL.Path, resp.Status)
+	}
+	return data, resp.Header, nil
+}
+
 // ControlRooms lists every project's control room.
 func (c *Client) ControlRooms(ctx context.Context) ([]ControlRoom, error) {
 	var out []ControlRoom

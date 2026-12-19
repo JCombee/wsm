@@ -18,7 +18,7 @@ wsm audit verify [--db PATH]
 wsm auth enroll
 wsm controlroom create|show|delete|start|stop|board PROJECT | list | build | provision PROJECT [--wait DURATION] | env-deny PROJECT (NAME... | --none) | egress PROJECT [--dns] (CIDR:PORT... | --none) | images PROJECT IMAGE_ID S3_IMAGE_ID
 wsm doctor [--project SLUG] [--json]
-wsm project create --slug SLUG (--image REF | --containerfile PATH) [--repo SSH-URL [--branch BASE]] [--name NAME] [--cpus N] [--memory SIZE] [--pids N] [--app-port PORT] | image SLUG | key SLUG | list | delete SLUG | block list SLUG | block set SLUG BLOCK --tag TAG [--tag TAG]... [--profile NAME] | block remove SLUG BLOCK | set SLUG --max-sandboxes N | custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN... | --default-sensitive]]
+wsm project create --slug SLUG (--image REF | --containerfile PATH) [--repo SSH-URL [--branch BASE]] [--name NAME] [--cpus N] [--memory SIZE] [--pids N] [--app-port PORT] | image SLUG | key SLUG | list | delete SLUG | block list SLUG | block set SLUG BLOCK --tag TAG [--tag TAG]... [--profile NAME] | block remove SLUG BLOCK | set SLUG --max-sandboxes N | custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN... | --default-sensitive]] | config get SLUG | config apply SLUG --file PATH [--dry-run] [--revision REV]
 wsm push list PROJECT | diff|approve PROJECT ID | changes PROJECT ID --comment TEXT
 wsm sandbox create|start|stop|delete PROJECT/SANDBOX | list [PROJECT]
 wsm serve [--db PATH] [--socket PATH] [--helper-socket PATH] [--dashboard-host HOST --dashboard-addr ADDR] [--preview-domain DOMAIN --preview-addr ADDR] [--board-domain DOMAIN --board-addr ADDR] [--hook-domain DOMAIN --hook-addr ADDR] [--admin-mcp-host HOST --admin-mcp-addr ADDR]
@@ -59,6 +59,8 @@ wsm project image SLUG
 wsm project key SLUG
 wsm project set SLUG --max-sandboxes N
 wsm project custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN... | --default-sensitive]]
+wsm project config get SLUG
+wsm project config apply SLUG --file PATH [--dry-run] [--revision REV]
 wsm project delete SLUG
 ```
 
@@ -76,8 +78,9 @@ wsm project delete SLUG
 | `--app-port` | Port the app listens on in the sandbox, for the preview (default: no preview). |
 
 Give exactly one of `--image` and `--containerfile`. The image is built or
-pulled at the first `sandbox create`, not here. Apart from `set` and `custody`,
-a project cannot be changed after it is created.
+pulled at the first `sandbox create`, not here. After it is created, a
+project changes with `set`, `custody`, the block commands and, for
+everything at once, [`config`](#project-config).
 
 `image` rebuilds or pulls the workspace image again; new sandboxes use it.
 `key` prints the public deploy key; give it write access for push
@@ -87,6 +90,30 @@ and its git mirror.
 
 `set --max-sandboxes N` caps the sandboxes the control room may make,
 counting all of the project's sandboxes ([ADR 0020](../adr/0020-tenant-api)).
+
+## project config
+
+```sh
+wsm project config get SLUG
+wsm project config apply SLUG --file PATH [--dry-run] [--revision REV]
+```
+
+Reads and changes a project's whole ceiling as one YAML document
+([ADR 0034](../adr/0034-project-config-yaml)); the fields are in the
+[project config reference](./project-config). `get` prints the document in
+canonical form. `apply` validates all of it first, then changes the project;
+an invalid document is refused with one error per field, and nothing
+changes.
+
+| Flag | Meaning |
+|---|---|
+| `--file` | The document to apply, or `-` for standard input. Required. |
+| `--dry-run` | Print the changes per field and change nothing. |
+| `--revision` | The revision the document is based on. Without it, `apply` takes the project's current revision. Give the revision from `get` to refuse an apply when someone else changed the project in between. |
+
+A document equal to the project's state prints "no changes". When a later
+step fails, the error lists the parts that were applied; apply the same
+document again to finish.
 
 ## project custody
 
