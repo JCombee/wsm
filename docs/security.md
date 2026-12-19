@@ -44,6 +44,11 @@ everywhere in the code, and the isolation tests check them on a real host.
   answers with a fixed struct per fixed unit of that pod: values from an
   allowlist or at most 64 bytes, nothing else
   ([ADR 0034](./adr/0034-project-config-yaml)).
+- The one stream between a control room and a sandbox for the Paperclip
+  Runner is a tenant route (`connect`) that ends at a fixed loopback port
+  inside the sandbox: no port or host argument, 8 streams per sandbox, an
+  idle and a total deadline, and both ends audited without content
+  ([ADR 0035](./adr/0035-paperclip-runner-ingress)).
 - Everything that comes out of a sandbox (exec output, `wsm-fs` JSON,
   bundles) is untrusted input, with size limits and strict parsing.
 

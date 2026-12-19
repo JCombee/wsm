@@ -45,3 +45,4 @@ and [0029](./0029-push-requests) for push requests.
 - [0032: wsm doctor and its read-only status routes](./0032-wsm-doctor)
 - [0033: Admin MCP for the owner](./0033-admin-mcp)
 - [0034: A project's ceiling as one YAML document](./0034-project-config-yaml)
+- [0035: Paperclip Runner through a wsm ingress](./0035-paperclip-runner-ingress)

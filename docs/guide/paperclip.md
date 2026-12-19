@@ -122,6 +122,15 @@ password.
 The run starts a sandbox (`wsm sandbox list shop` shows it with origin
 `tenant`), runs the agent there and ends it afterwards.
 
+**The Paperclip Runner.** The onboarding's "OpenAI API key" makes an agent
+with the Paperclip Runner and Codex. That works in a wsm sandbox: Paperclip
+reaches the Runner through a TLS listener on the control room's own loopback
+and wsm's tenant API, so the sandbox needs no path to the control room
+([ADR 0035](../adr/0035-paperclip-runner-ingress)). The project's image must
+be glibc-based and contain Codex (`@openai/codex` 0.160.0, Node 24.11 or
+newer); Paperclip stages the Runner itself. Only the provider `codex` has
+been tried.
+
 ## 7. Push requests
 
 An agent in a sandbox asks wsm to push with the MCP tool `push_request`
