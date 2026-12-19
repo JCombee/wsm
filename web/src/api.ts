@@ -76,6 +76,43 @@ export async function getText(path: string): Promise<{ text: string; truncated: 
   return { text, truncated: r.headers.get('X-Wsm-Truncated') === '1' }
 }
 
+export interface ConfigChange {
+  path: string
+  old: string
+  new: string
+}
+
+export interface ConfigApplied {
+  changes: ConfigChange[]
+  no_changes: boolean
+  dry_run: boolean
+  old_revision: string
+  new_revision: string
+}
+
+// getConfig reads a project's config document (ADR 0034) as text, with its
+// revision.
+export async function getConfig(project: string): Promise<{ yaml: string; revision: string }> {
+  const r = await fetch(`/api/v1/projects/${enc(project)}/config`, { credentials: 'same-origin' })
+  const text = await r.text()
+  if (!r.ok) {
+    let msg = r.statusText
+    try {
+      msg = JSON.parse(text).error ?? msg
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(r.status, msg)
+  }
+  return { yaml: text, revision: r.headers.get('X-Config-Revision') ?? '' }
+}
+
+// applyConfig sends a config document as the exact text given, so a step-up
+// token can be bound to it. A dry run needs no token.
+export const applyConfig = (project: string, body: string, revision: string, dryRun: boolean, token = '') =>
+  call<ConfigApplied>('PUT', `/v1/projects/${enc(project)}/config${dryRun ? '?dry_run=1' : ''}`, body, '/api',
+    token ? { 'If-Match': revision, 'X-WSM-Step-Up': token } : { 'If-Match': revision })
+
 export async function logout() {
   await call('POST', '/auth/logout', undefined, '')
 }

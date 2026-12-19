@@ -8,6 +8,7 @@ import Projects from './views/Projects.vue'
 import SandboxView from './views/SandboxView.vue'
 import Audit from './views/Audit.vue'
 import Pushes from './views/Pushes.vue'
+import ProjectConfig from './views/ProjectConfig.vue'
 
 const st = ref<Status | null>(null)
 const failed = ref('')
@@ -23,6 +24,7 @@ onMounted(refresh)
 
 const sandboxMatch = computed(() => /^\/p\/([^/]+)\/s\/([^/]+)$/.exec(route.path))
 const pushesMatch = computed(() => /^\/p\/([^/]+)\/pushes$/.exec(route.path))
+const configMatch = computed(() => /^\/p\/([^/]+)\/config$/.exec(route.path))
 
 async function doLogout() {
   await logout()
@@ -48,6 +50,7 @@ async function doLogout() {
       <SandboxView v-if="sandboxMatch" :key="route.path" :project="decodeURIComponent(sandboxMatch[1])"
         :sandbox="decodeURIComponent(sandboxMatch[2])" />
       <Pushes v-else-if="pushesMatch" :key="route.path" :project="decodeURIComponent(pushesMatch[1])" />
+      <ProjectConfig v-else-if="configMatch" :key="route.path" :project="decodeURIComponent(configMatch[1])" />
       <Audit v-else-if="route.path === '/audit'" />
       <Projects v-else />
     </main>
