@@ -91,6 +91,7 @@ func TestCLIUsageErrors(t *testing.T) {
 		{"project", "create", "--slug", "app", "--image", "img", "--branch", "main"},
 		{"sandbox", "start", "app"},
 		{"sandbox", "reboot", "app/main"},
+		{"sandbox", "recreate"},
 		{"shell"},
 		{"serve", "extra"},
 		{"project", "config"},

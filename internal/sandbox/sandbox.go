@@ -505,7 +505,7 @@ func WorkSpec(p db.Project, sb db.Sandbox, cmd []string, mcpToken string, h Host
 	if h.HelperDir != "" {
 		mounts = []podman.Mount{podman.HelperMount(h.HelperDir, fsproto.Dir)}
 	}
-	cpu, mem, pids := Limits(p, sb)
+	cpu, mem, pids := EffectiveLimits(p, sb)
 	return podman.ContainerSpec{
 		Name:            WorkContainer(sb.ID),
 		Image:           ProjectImage(p),
@@ -727,6 +727,7 @@ func (m *Manager) createPodman(ctx context.Context, pc *podman.Client, p db.Proj
 	if _, err := pc.ContainerCreate(ctx, WorkSpec(p, sb, workCommand(cfg), mcpToken, m.Host)); err != nil {
 		return err
 	}
+	m.recordSpec(ctx, pc, p, sb)
 	return nil
 }
 

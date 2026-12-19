@@ -46,7 +46,7 @@ func commands() map[string]command {
 		"push":        {"push list PROJECT | diff|approve PROJECT ID | changes PROJECT ID --comment TEXT", runPush},
 		"service":     {"service list", runService},
 		"controlroom": {"controlroom create|show|delete|start|stop|board PROJECT | list | build | provision PROJECT [--wait DURATION] | env-deny PROJECT (NAME... | --none) | egress PROJECT [--dns] (CIDR:PORT... | --none) | images PROJECT IMAGE_ID S3_IMAGE_ID", runControlRoom},
-		"sandbox":     {"sandbox create|start|stop|delete PROJECT/SANDBOX | list [PROJECT]", runSandbox},
+		"sandbox":     {"sandbox create|start|stop|recreate|delete PROJECT/SANDBOX | list [PROJECT]", runSandbox},
 		"shell":       {"shell PROJECT/SANDBOX", runShell},
 	}
 }

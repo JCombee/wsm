@@ -238,9 +238,13 @@ func runSandbox(e env) error {
 			return err
 		}
 		tw := tabwriter.NewWriter(e.stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "SANDBOX\tSTATUS\tORIGIN\tPOD\tCREATED")
+		fmt.Fprintln(tw, "SANDBOX\tSTATUS\tORIGIN\tPOD\tDRIFT\tCREATED")
 		for _, sb := range sbs {
-			fmt.Fprintf(tw, "%s/%s\t%s\t%s\t%s\t%s\n", sb.Project, sb.Slug, sb.Status, sb.Origin, sb.Pod,
+			drift := "-"
+			if sb.Drift {
+				drift = strings.Join(sb.DriftReasons, ",")
+			}
+			fmt.Fprintf(tw, "%s/%s\t%s\t%s\t%s\t%s\t%s\n", sb.Project, sb.Slug, sb.Status, sb.Origin, sb.Pod, drift,
 				sb.CreatedAt.Local().Format(time.DateTime))
 		}
 		return tw.Flush()
@@ -261,6 +265,8 @@ func runSandbox(e env) error {
 		err, verb = c.StartSandbox(e.ctx, project, sandbox), "started"
 	case "stop":
 		err, verb = c.StopSandbox(e.ctx, project, sandbox), "stopped"
+	case "recreate":
+		err, verb = c.RecreateSandbox(e.ctx, project, sandbox), "recreated"
 	case "delete":
 		err, verb = c.DeleteSandbox(e.ctx, project, sandbox), "deleted"
 	default:

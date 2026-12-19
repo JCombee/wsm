@@ -81,10 +81,16 @@ type Sandbox struct {
 	// Origin is cli, dashboard or tenant: what made the sandbox.
 	Origin string `json:"origin"`
 	// The limits the sandbox runs with.
-	CPUMillis int64     `json:"cpu_millis"`
-	MemBytes  int64     `json:"mem_bytes"`
-	PidsLimit int64     `json:"pids_limit"`
-	CreatedAt time.Time `json:"created_at"`
+	CPUMillis int64 `json:"cpu_millis"`
+	MemBytes  int64 `json:"mem_bytes"`
+	PidsLimit int64 `json:"pids_limit"`
+	// Drift says the sandbox runs from an older state of its project: an
+	// image, limits or app port that changed since it was made. Recreating
+	// it makes it current (ADR 0034). DriftReasons names what differs:
+	// image, limits, app_port, env, spec, or unknown.
+	Drift        bool      `json:"drift"`
+	DriftReasons []string  `json:"drift_reasons,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // CreateProjectRequest is the body of POST /v1/projects. It has either an
@@ -215,6 +221,9 @@ func (s *Server) handler(origin string) http.Handler {
 	mux.HandleFunc("POST /v1/projects/{project}/sandboxes/{sandbox}/start", s.startSandbox)
 	mux.HandleFunc("POST /v1/projects/{project}/sandboxes/{sandbox}/stop", s.stopSandbox)
 	mux.HandleFunc("DELETE /v1/projects/{project}/sandboxes/{sandbox}", s.deleteSandbox)
+	mux.HandleFunc("POST /v1/projects/{project}/sandboxes/{sandbox}/recreate", func(w http.ResponseWriter, r *http.Request) {
+		s.recreateSandbox(w, r, origin)
+	})
 	mux.HandleFunc("GET /v1/projects/{project}/sandboxes/{sandbox}/terminal", s.terminal)
 	mux.HandleFunc("GET /v1/projects/{project}/sandboxes/{sandbox}/files/{op}", s.files)
 	mux.HandleFunc("PUT /v1/projects/{project}/sandboxes/{sandbox}/files/content", s.writeFile)
@@ -369,6 +378,23 @@ func (s *Server) deployKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, DeployKey{PublicKey: pub})
 }
 
+// driftOf returns the drift reasons of a project's sandboxes by sandbox ID.
+// When Podman cannot be asked, there is no drift information: the sandboxes
+// show none rather than a wrong answer.
+func (s *Server) driftOf(ctx context.Context, p db.Project, sbs []db.Sandbox) map[string][]string {
+	ctx, cancel := context.WithTimeout(ctx, driftTimeout)
+	defer cancel()
+	d, err := s.Manager.SandboxDrift(ctx, p, sbs)
+	if err != nil {
+		s.logf("drift of project %s: %v", p.Slug, err)
+		return nil
+	}
+	return d
+}
+
+// driftTimeout bounds the Podman call that asks for a project's image.
+const driftTimeout = 5 * time.Second
+
 func (s *Server) listSandboxes(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	projectSlug := r.URL.Query().Get("project")
@@ -386,9 +412,23 @@ func (s *Server) listSandboxes(w http.ResponseWriter, r *http.Request) {
 	for _, p := range ps {
 		projects[p.ID] = p
 	}
+	byProject := map[string][]db.Sandbox{}
+	for _, sb := range sbs {
+		byProject[sb.ProjectID] = append(byProject[sb.ProjectID], sb)
+	}
+	drift := map[string][]string{}
+	for id, list := range byProject {
+		for k, v := range s.driftOf(ctx, projects[id], list) {
+			drift[k] = v
+		}
+	}
 	out := make([]Sandbox, 0, len(sbs))
 	for _, sb := range sbs {
-		out = append(out, s.toSandbox(projects[sb.ProjectID], sb))
+		o := s.toSandbox(projects[sb.ProjectID], sb)
+		if r := drift[sb.ID]; len(r) > 0 {
+			o.Drift, o.DriftReasons = true, r
+		}
+		out = append(out, o)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

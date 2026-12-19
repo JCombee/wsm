@@ -147,3 +147,100 @@ func TestConfigRoutesWithoutService(t *testing.T) {
 		t.Fatalf("config without a service: %v", err)
 	}
 }
+
+func TestDriftAndRecreateRoutes(t *testing.T) {
+	ctx := context.Background()
+	c, _, s := newTestAPIWith(t, func(s *Server) {
+		s.Config = &projectconfig.Service{Manager: s.Manager}
+		s.Audit = audit.New(s.Manager.Store.DB)
+	})
+	if _, err := c.CreateProject(ctx, CreateProjectRequest{Slug: "shop", Image: "localhost/wsm-test:latest"}); err != nil {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.CreateSandbox(ctx, "shop", "main"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.StartSandbox(ctx, "shop", "main"); err != nil {
+			t.Fatal(err)
+		}
+		list := func() Sandbox {
+			t.Helper()
+			sbs, err := c.Sandboxes(ctx, "shop")
+			if err != nil || len(sbs) != 1 {
+				t.Fatalf("sandboxes: %+v %v", sbs, err)
+			}
+			return sbs[0]
+		}
+		if sb := list(); sb.Drift || len(sb.DriftReasons) != 0 {
+			t.Fatalf("a new sandbox has drift: %+v", sb)
+		}
+
+		// A limit change in the config gives drift with the reason limits.
+		yaml, rev, _ := c.ProjectConfig(ctx, "shop")
+		changed := strings.Replace(string(yaml), "memory: 2Gi", "memory: 1Gi", 1)
+		if _, err := c.ApplyProjectConfig(ctx, "shop", []byte(changed), rev, false); err != nil {
+			t.Fatal(err)
+		}
+		if sb := list(); !sb.Drift || strings.Join(sb.DriftReasons, ",") != "limits" {
+			t.Fatalf("after a limit change: %+v", sb)
+		}
+
+		// From the dashboard, recreate needs step-up for this sandbox.
+		sb := list()
+		dash := httptest.NewServer(s.DashboardHandler())
+		t.Cleanup(dash.Close)
+		var grant string
+		s.StepUp = func(r *http.Request, scope string) bool {
+			return scope == grant && r.Header.Get("X-WSM-Step-Up") == "ok"
+		}
+		post := func(token string) int {
+			t.Helper()
+			req, _ := http.NewRequest(http.MethodPost, dash.URL+"/v1/projects/shop/sandboxes/main/recreate", nil)
+			if token != "" {
+				req.Header.Set("X-WSM-Step-Up", token)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			return resp.StatusCode
+		}
+		grant = RecreateScope("sbx-other")
+		if code := post("ok"); code != http.StatusForbidden {
+			t.Fatalf("dashboard recreate with a step-up for another sandbox: %d", code)
+		}
+		if !list().Drift {
+			t.Fatal("a refused recreate changed the sandbox")
+		}
+		grant = RecreateScope(sb.ID)
+		if code := post("ok"); code != http.StatusNoContent {
+			t.Fatalf("dashboard recreate with step-up: %d", code)
+		}
+		if got := list(); got.Drift || got.Status != "running" {
+			t.Fatalf("after recreate: %+v", got)
+		}
+		ev, err := s.Audit.List(ctx, 0, 100, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range ev {
+			if r.Tool == "sandbox.recreate" {
+				n++
+				if r.Actor != "dashboard" || r.Result != audit.ResultOK || strings.Contains(r.ArgsJSON, "token") {
+					t.Errorf("recreate audit event: %+v", r)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%d recreate audit events", n)
+		}
+		// The CLI needs no step-up.
+		if err := c.RecreateSandbox(ctx, "shop", "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+}

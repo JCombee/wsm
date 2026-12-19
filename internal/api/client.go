@@ -127,6 +127,11 @@ func (c *Client) SetMaxSandboxes(ctx context.Context, project string, n int) (Pr
 	return out, err
 }
 
+// RecreateSandbox makes a sandbox's pod and container again (ADR 0034).
+func (c *Client) RecreateSandbox(ctx context.Context, project, sandbox string) error {
+	return c.do(ctx, http.MethodPost, sandboxPath(project, sandbox)+"/recreate", nil, nil)
+}
+
 // ProjectConfig returns a project's config document as YAML and its
 // revision.
 func (c *Client) ProjectConfig(ctx context.Context, project string) (yaml []byte, revision string, err error) {

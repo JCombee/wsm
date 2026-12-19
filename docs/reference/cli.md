@@ -20,7 +20,7 @@ wsm controlroom create|show|delete|start|stop|board PROJECT | list | build | pro
 wsm doctor [--project SLUG] [--json]
 wsm project create --slug SLUG (--image REF | --containerfile PATH) [--repo SSH-URL [--branch BASE]] [--name NAME] [--cpus N] [--memory SIZE] [--pids N] [--app-port PORT] | image SLUG | key SLUG | list | delete SLUG | block list SLUG | block set SLUG BLOCK --tag TAG [--tag TAG]... [--profile NAME] | block remove SLUG BLOCK | set SLUG --max-sandboxes N | custody SLUG [--name NAME --email EMAIL [--sensitive PATTERN... | --default-sensitive]] | config get SLUG | config apply SLUG --file PATH [--dry-run] [--revision REV]
 wsm push list PROJECT | diff|approve PROJECT ID | changes PROJECT ID --comment TEXT
-wsm sandbox create|start|stop|delete PROJECT/SANDBOX | list [PROJECT]
+wsm sandbox create|start|stop|recreate|delete PROJECT/SANDBOX | list [PROJECT]
 wsm serve [--db PATH] [--socket PATH] [--helper-socket PATH] [--dashboard-host HOST --dashboard-addr ADDR] [--preview-domain DOMAIN --preview-addr ADDR] [--board-domain DOMAIN --board-addr ADDR] [--hook-domain DOMAIN --hook-addr ADDR] [--admin-mcp-host HOST --admin-mcp-addr ADDR]
 wsm service list
 wsm shell PROJECT/SANDBOX
@@ -164,7 +164,7 @@ here. The catalog itself is on the [services](../guide/services) page.
 ## sandbox
 
 ```sh
-wsm sandbox create|start|stop|delete PROJECT/SANDBOX
+wsm sandbox create|start|stop|recreate|delete PROJECT/SANDBOX
 wsm sandbox list [PROJECT]
 ```
 
@@ -172,6 +172,16 @@ A sandbox slug follows the same rules as a project slug. `create` gets the
 project's image if needed and creates the pod; `start` seeds the code on
 the first start of a project with a repository. `delete` also revokes the
 sandbox's service accounts and drops its databases.
+
+`list` has a `DRIFT` column: `-` for a sandbox that matches its project, or
+the reasons it does not (`image`, `limits`, `app_port`, `env`, `spec`, or
+`unknown` for a sandbox from before drift was recorded). `recreate` makes
+the sandbox's pod and container again from the project as it is now
+([ADR 0034](../adr/0034-project-config-yaml)): processes in the sandbox
+stop, the code and the home volume stay, its service accounts stay, and it
+gets a new MCP token (the old one stops working at once; agents inside need
+to be restarted to see the new one). A sandbox that ran starts again. If
+the project's image is missing, `recreate` pulls or builds it first.
 
 ## controlroom
 

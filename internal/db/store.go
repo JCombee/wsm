@@ -162,6 +162,12 @@ type Sandbox struct {
 	CPUMillis int64
 	MemBytes  int64
 	PidsLimit int64
+	// SpecHash, SpecParts and ImageID describe what the pod and container
+	// were made from (ADR 0034); empty for a sandbox from before migration
+	// 00016. SpecParts is a JSON object of hashes, one per part.
+	SpecHash  string
+	SpecParts string
+	ImageID   string
 }
 
 // Sandbox origins.
@@ -437,18 +443,20 @@ func (s *Store) CreateSandbox(ctx context.Context, sb *Sandbox, podName func(id 
 }
 
 const sandboxColumns = `id, project_id, slug, status, pod_name, created_at, last_activity_at,
-	branch, seeded_at, mcp_token_hash, host_port, origin, cpu_limit, mem_limit, pids_limit`
+	branch, seeded_at, mcp_token_hash, host_port, origin, cpu_limit, mem_limit, pids_limit,
+	spec_hash, spec_parts, image_id`
 
 func scanSandbox(row interface{ Scan(...any) error }) (Sandbox, error) {
 	var sb Sandbox
 	var created string
-	var activity, branch, seeded, tokenHash sql.NullString
+	var activity, branch, seeded, tokenHash, specHash, specParts, imageID sql.NullString
 	var hostPort, cpu, mem, pids sql.NullInt64
 	if err := row.Scan(&sb.ID, &sb.ProjectID, &sb.Slug, &sb.Status, &sb.PodName,
 		&created, &activity, &branch, &seeded, &tokenHash, &hostPort,
-		&sb.Origin, &cpu, &mem, &pids); err != nil {
+		&sb.Origin, &cpu, &mem, &pids, &specHash, &specParts, &imageID); err != nil {
 		return sb, mapErr(err)
 	}
+	sb.SpecHash, sb.SpecParts, sb.ImageID = specHash.String, specParts.String, imageID.String
 	sb.HostPort = int(hostPort.Int64)
 	sb.CPUMillis, sb.MemBytes, sb.PidsLimit = cpu.Int64, mem.Int64, pids.Int64
 	sb.Branch = branch.String
