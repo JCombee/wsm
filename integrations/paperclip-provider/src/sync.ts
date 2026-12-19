@@ -13,7 +13,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { constants as FS, createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
-import { PassThrough, type Readable } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 import { CLIENT_GRACE_MS, ExecError, MAX_TIMEOUT_S, runExec, runStreaming, tenantClient, type ExecLog, type ExecResult, type ExecTarget } from "./exec.ts";
 import { checkLinkTarget, DEFAULT_TAR_LIMITS, readTar, TarError, type TarLimits, type TarSink, type TarStats } from "./tar.ts";
 import type { TenantClient } from "./tenant.ts";
@@ -298,8 +298,15 @@ async function syncInDir(ctx: SyncContext, m: SyncMapping): Promise<{ files: num
   });
   const hostDone = new Promise<number | null>((resolve) => hostTar.on("close", (code) => resolve(code)));
   let bytes = 0;
-  const counter = new PassThrough();
-  counter.on("data", (c: Buffer) => (bytes += c.length));
+  // A Transform counts without a "data" listener: such a listener would put
+  // the stream in flowing mode before the exec stream reads it, and a small
+  // archive would be lost before the sandbox's tar saw a byte.
+  const counter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      bytes += chunk.length;
+      cb(null, chunk);
+    },
+  });
   hostTar.stdout?.pipe(counter);
   const r = await runExec(
     { target: ctx.target, command: "sh", args: ["-c", DIR_IN_SCRIPT, "sh", dst], cwd: "/", timeoutMs: ctx.timeoutMs, interactive: true },
