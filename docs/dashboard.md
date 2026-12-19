@@ -87,3 +87,24 @@ makes its pod and container again from the project as it is now, after a
 confirmation and a passkey step-up for that sandbox. Processes in the
 sandbox stop and its MCP token is replaced; the code, the home volume and the
 service accounts stay, and a sandbox that ran starts again.
+
+## 9. Overview
+
+The **Overview** page (the first in the navigation) shows per project how
+everything is connected and what really runs ([ADR 0034](./adr/0034-project-config-yaml)):
+
+- the image, and whether it is in the project user's storage;
+- the repository, whether its mirror exists, and whether custody is set up;
+- the control room: whether its pod is enabled, whether its tenant socket is
+  open, the board address, and the state systemd reports for each unit of the
+  pod (`active/running`, `failed`, ...), read through `wsm-helper`;
+- every sandbox with its status in the database next to the state Podman
+  reports for its pod and containers (a pod that Podman does not have shows
+  as `missing`), and its drift;
+- the services the project may use, with the instance of each tag
+  (`ready` or `down`) and the sandboxes that use them.
+
+Every state is also written as a word, so it reads without the colours. A part
+that cannot be read in five seconds shows as `unavailable` with a short reason,
+and the rest of the page stays complete. The page refreshes every ten seconds
+while the tab is visible. It is read-only and shows no logs.

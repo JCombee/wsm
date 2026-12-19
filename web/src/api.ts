@@ -113,6 +113,66 @@ export const applyConfig = (project: string, body: string, revision: string, dry
   call<ConfigApplied>('PUT', `/v1/projects/${enc(project)}/config${dryRun ? '?dry_run=1' : ''}`, body, '/api',
     token ? { 'If-Match': revision, 'X-WSM-Step-Up': token } : { 'If-Match': revision })
 
+// The overview of GET /v1/overview (ADR 0034): how everything is connected
+// and what really runs. A part that could not be read has `unavailable`.
+export interface UnitStatus {
+  name: string
+  active_state: string
+  sub_state: string
+  result: string
+  since: string
+}
+
+export interface OverviewContainer {
+  name: string
+  state: string
+  exit_code: number
+  started_at?: string
+}
+
+export interface OverviewSandbox {
+  slug: string
+  status: string
+  origin: string
+  branch?: string
+  preview_url?: string
+  drift: boolean
+  drift_reasons?: string[]
+  pod: { name: string; state: string; containers?: OverviewContainer[]; unavailable?: string }
+}
+
+export interface OverviewBlock {
+  block: string
+  profile: string
+  instances: { tag: string; address: string; port: number; state: string }[]
+  used_by: string[]
+}
+
+export interface OverviewProject {
+  slug: string
+  name: string
+  image: { ref: string; present: boolean; id?: string; unavailable?: string }
+  sandbox_count: number
+  max_sandboxes: number
+  app_port?: number
+  repo?: { url: string; branch: string; mirror_present: boolean }
+  custody: boolean
+  control_room?: {
+    pod_enabled: boolean
+    board_url?: string
+    tenant_socket_open: boolean
+    units?: UnitStatus[]
+    unavailable?: string
+  }
+  sandboxes: OverviewSandbox[]
+  services: OverviewBlock[]
+  services_unavailable?: string
+}
+
+export interface Overview {
+  projects: OverviewProject[]
+}
+
 export async function logout() {
   await call('POST', '/auth/logout', undefined, '')
 }

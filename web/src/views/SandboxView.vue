@@ -37,7 +37,7 @@ async function revoke(block: string) {
 <template>
   <div class="row" style="justify-content: space-between">
     <h1>
-      <a @click="navigate('/')">{{ project }}</a> / {{ sandbox }}
+      <a @click="navigate('/projects')">{{ project }}</a> / {{ sandbox }}
       <span v-if="info" :class="`status-${info.status}`" style="font-size: .9rem">{{ info.status }}</span>
     </h1>
     <a v-if="info?.preview_url" :href="info.preview_url" target="_blank" rel="noopener noreferrer">Open preview</a>

@@ -39,7 +39,11 @@ everywhere in the code, and the isolation tests check them on a real host.
 
 - `wsm-helper` is the only component that runs as root. It accepts only
   validated IDs and typed rule structs, never paths or shell commands, and
-  serves only the `wsm` user (checked with `SO_PEERCRED`).
+  serves only the `wsm` user (checked with `SO_PEERCRED`). Its one
+  read-only call, `control_room_status`, takes only a control-room UID and
+  answers with a fixed struct per fixed unit of that pod: values from an
+  allowlist or at most 64 bytes, nothing else
+  ([ADR 0034](./adr/0034-project-config-yaml)).
 - Everything that comes out of a sandbox (exec output, `wsm-fs` JSON,
   bundles) is untrusted input, with size limits and strict parsing.
 

@@ -105,7 +105,7 @@ const short = (sha?: string) => (sha ? sha.slice(0, 12) : '')
 <template>
   <div class="row" style="justify-content: space-between">
     <h1>Push requests <span class="muted mono">{{ project }}</span></h1>
-    <a @click="navigate('/')">Back to projects</a>
+    <a @click="navigate('/projects')">Back to projects</a>
   </div>
   <p v-if="busy" class="muted">{{ busy }}…</p>
   <p v-if="err" class="error">{{ err }}</p>

@@ -74,7 +74,7 @@ function apply() {
 
 <template>
   <div class="row" style="justify-content: space-between">
-    <h1><a @click="navigate('/')">{{ project }}</a> / config</h1>
+    <h1><a @click="navigate('/projects')">{{ project }}</a> / config</h1>
     <button @click="load">Reload</button>
   </div>
   <p class="muted">
