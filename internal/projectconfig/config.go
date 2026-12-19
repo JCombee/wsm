@@ -48,12 +48,12 @@ type Document struct {
 	Image   Image  `yaml:"image"`
 	Limits  Limits `yaml:"limits"`
 	// AppPort is the app's port in the pod; 0 means no preview.
-	AppPort      int          `yaml:"app_port"`
-	MaxSandboxes *int         `yaml:"max_sandboxes"`
-	Repo         *Repo        `yaml:"repo,omitempty"`
-	Custody      *Custody     `yaml:"custody,omitempty"`
-	Services     []Service    `yaml:"services"`
-	ControlRoom  *ControlRoom `yaml:"control_room,omitempty"`
+	AppPort      int              `yaml:"app_port"`
+	MaxSandboxes *int             `yaml:"max_sandboxes"`
+	Repo         *Repo            `yaml:"repo,omitempty"`
+	Custody      *Custody         `yaml:"custody,omitempty"`
+	Services     []ServiceCeiling `yaml:"services"`
+	ControlRoom  *ControlRoom     `yaml:"control_room,omitempty"`
 }
 
 // Image is a registry reference or a Containerfile, exactly one.
@@ -119,9 +119,9 @@ func (s Sensitive) MarshalYAML() (any, error) {
 	return s.Patterns, nil
 }
 
-// Service is the ceiling of one block: the tags a project may use, the
+// ServiceCeiling is the ceiling of one block: the tags a project may use, the
 // first being the default, and the profile its accounts get.
-type Service struct {
+type ServiceCeiling struct {
 	Block   string   `yaml:"block"`
 	Tags    []string `yaml:"tags"`
 	Profile string   `yaml:"profile"`
@@ -453,7 +453,7 @@ func (d *Document) Canonicalize() {
 				}
 			}
 		}
-		slices.SortStableFunc(d.Services, func(a, b Service) int { return strings.Compare(a.Block, b.Block) })
+		slices.SortStableFunc(d.Services, func(a, b ServiceCeiling) int { return strings.Compare(a.Block, b.Block) })
 	}
 	if cr := d.ControlRoom; cr != nil {
 		if cr.EnvDeny != nil {
