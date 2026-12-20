@@ -32,7 +32,7 @@ import { AUDIT_EVENT_TYPES, EventForwarder } from "./events.ts";
 import { describe, runExec, setTenantClient, type ExecLog, type ExecSpec } from "./exec.ts";
 import { Origin } from "./origin.ts";
 import { RunnerIngress } from "./runner-ingress.ts";
-import { Sandboxes } from "./sandboxes.ts";
+import { Sandboxes, type ResolvedLease } from "./sandboxes.ts";
 import { syncIn, syncOut, type SyncContext } from "./sync.ts";
 import { TenantClient } from "./tenant.ts";
 
@@ -51,7 +51,17 @@ const log: ExecLog = {
 
 const tenant = new TenantClient();
 setTenantClient(tenant);
-const sandboxes = new Sandboxes(tenant, log);
+/** ensureWorkspaceDir makes WORKSPACE_DIR in the lease's sandbox. */
+async function ensureWorkspaceDir(lease: ResolvedLease): Promise<void> {
+  const r = await runExec({ target: lease.target, command: "mkdir", args: ["-p", "--", WORKSPACE_DIR], cwd: "/workspace", timeoutMs: 30_000 });
+  if (r.exitCode !== 0) throw new Error(`could not create ${WORKSPACE_DIR} (exit ${r.exitCode})`);
+}
+
+// The lease's remoteCwd must exist before Paperclip's first exec there:
+// for a paperclip_runner run with remote workspace storage, Paperclip runs
+// its workspace preparation with that cwd and never calls
+// onEnvironmentRealizeWorkspace, so the folder is made at acquire.
+const sandboxes = new Sandboxes(tenant, log, ensureWorkspaceDir);
 const origin = new Origin(tenant, log);
 const events = new EventForwarder(tenant, log);
 
@@ -200,8 +210,7 @@ const plugin = definePlugin({
   async onEnvironmentRealizeWorkspace(params: PluginEnvironmentRealizeWorkspaceParams): Promise<PluginEnvironmentRealizeWorkspaceResult> {
     parseConfig(params.config);
     const lease = await sandboxes.resolve(params.lease.providerLeaseId);
-    const r = await runExec({ target: lease.target, command: "mkdir", args: ["-p", "--", WORKSPACE_DIR], cwd: "/workspace", timeoutMs: 30_000 });
-    if (r.exitCode !== 0) throw new Error(`could not create ${WORKSPACE_DIR} (exit ${r.exitCode})`);
+    await ensureWorkspaceDir(lease);
     log.info(`wsm realize sandbox=${lease.sandbox} cwd=${WORKSPACE_DIR}`);
     return { cwd: WORKSPACE_DIR, metadata: { provider: "wsm", remoteCwd: WORKSPACE_DIR } };
   },

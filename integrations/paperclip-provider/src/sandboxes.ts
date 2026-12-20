@@ -15,17 +15,27 @@ function leaseFor(sandbox: string): ResolvedLease {
   return { leaseId: formatLeaseId(sandbox), sandbox, target: { sandbox } };
 }
 
+/** Prepare readies a fresh sandbox before its lease is handed out. */
+export type Prepare = (lease: ResolvedLease) => Promise<void>;
+
+type TenantSandboxes = Pick<TenantClient, "create" | "get" | "remove">;
+
 export class Sandboxes {
-  tenant: TenantClient;
+  tenant: TenantSandboxes;
   log: ExecLog;
+  prepare: Prepare | null;
   private cache = new Map<string, ResolvedLease>();
 
-  constructor(tenant: TenantClient, log: ExecLog) {
+  constructor(tenant: TenantSandboxes, log: ExecLog, prepare: Prepare | null = null) {
     this.tenant = tenant;
     this.log = log;
+    this.prepare = prepare;
   }
 
-  /** acquire creates a sandbox; the tenant API returns it running. */
+  /**
+   * acquire creates a sandbox; the tenant API returns it running. A sandbox
+   * that cannot be prepared is deleted again.
+   */
   async acquire(): Promise<ResolvedLease> {
     const t0 = Date.now();
     const sb = await this.tenant.create();
@@ -34,6 +44,14 @@ export class Sandboxes {
       throw new Error(`wsm sandbox ${sb.id} is ${sb.status} after create, not running`);
     }
     const lease = leaseFor(sb.id);
+    if (this.prepare) {
+      try {
+        await this.prepare(lease);
+      } catch (e) {
+        await this.tenant.remove(sb.id).catch(() => false);
+        throw e;
+      }
+    }
     this.cache.set(lease.leaseId, lease);
     this.log.info(`wsm lease acquire sandbox=${sb.id} ms=${Date.now() - t0}`);
     return lease;
